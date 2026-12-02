@@ -930,6 +930,16 @@ NDAYRACE_INTERVAL="${NDAYRACE_INTERVAL:-3600}"         # hourly — the window b
 run_ndayrace() { v21_killed ndayrace && return 0; [[ -f "$NDAYRACE_SCRIPT" ]] && \
   run_scanner python3 "$NDAYRACE_SCRIPT" --no-pull --max-templates 60 || true; }
 
+# CVE research (2026-12-02): fresh critical/high/KEV CVEs that have NO nuclei template yet and
+# match our in-scope paying hosts get a researched detection (Claude, web tools only), a
+# safety-gated template, and a race against those hosts. Runs as d0k (Claude auth); its target
+# traffic goes through the egress policy proxy via the env the daemon exports. Matches are
+# n-day findings that the verify lane re-fires and judges before Discord.
+CVE_RESEARCH_SCRIPT="${CVE_RESEARCH_SCRIPT:-$SCRIPT_DIR/../tools/cve_research.py}"
+CVE_RESEARCH_INTERVAL="${CVE_RESEARCH_INTERVAL:-3600}"
+run_cve_research() { [[ -f "$CVE_RESEARCH_SCRIPT" ]] && \
+  python3 "$CVE_RESEARCH_SCRIPT" >>"$LOG_FILE" 2>&1 || true; }
+
 # recon_wcd — web-cache deception/poisoning LEAD surfacer (detect-only, cache-busted = never poisons
 # the real cache). CDN-fronted in-scope hosts only. Target-facing → run_scanner. Killswitch: v2_wcd.
 WCD_SCRIPT="${WCD_SCRIPT:-$(script_path recon_wcd.sh)}"
@@ -1273,6 +1283,7 @@ VALIDATE_FAST_SLEEP="${VALIDATE_FAST_SLEEP:-120}"
   # the race — being early is the entire edge here
   supervise_loop "freshchain"     "FRESHCHAIN_INTERVAL"    run_freshchain     &
   supervise_loop "ndayrace"       "NDAYRACE_INTERVAL"      run_ndayrace       &
+  supervise_loop "cve-research"   "CVE_RESEARCH_INTERVAL"  run_cve_research   &
   supervise_loop "actchain"       "ACTCHAIN_INTERVAL"      run_actchain       &
   supervise_loop "portproto"      "PORTPROTO_INTERVAL"     run_portproto      &
   supervise_loop "gqlchain"       "GQLCHAIN_INTERVAL"      run_gqlchain       &
