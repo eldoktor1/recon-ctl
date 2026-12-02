@@ -50,6 +50,9 @@ REPO_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TEMPLATES = os.environ.get("NUCLEI_TEMPLATES_DIR", os.path.expanduser("~/nuclei-templates"))
 CURSOR = os.path.join(STATE_DIR, "ndayrace_cursor.json")
 AUDIT = os.path.join(STATE_DIR, "ndayrace_audit.jsonl")
+# Templates found new but not yet fired because a run hit --max-templates. Without this the
+# cursor jumped to HEAD after 15 and every later template in a big batch was never raced.
+PENDING = os.path.join(STATE_DIR, "ndayrace_pending.json")
 KEV_CACHE = os.path.join(STATE_DIR, "kev_catalog.json")
 OUT_DIR = os.path.join(BASE_DIR, "briefings")
 ES = os.environ.get("ES_URL", "http://127.0.0.1:9200")
@@ -69,6 +72,28 @@ UNSAFE = [
     (re.compile(r"\b(fuzz|wordlist|payloads)\s*:", re.I), "fuzzes with a wordlist"),
     (re.compile(r"\b(rce|command-injection|sqli-dump|deserialization)\b", re.I), "tagged as an exploitation primitive"),
 ]
+# BENIGN PROOFS the operator allowed unattended (2026-11-20): RCE proven ONLY by an out-of-band
+# callback to our interactsh (no command output read, nothing persistent), and a file read that
+# touches only a harmless, world-known file. Everything else above stays refused: code execution
+# protocols, secret files, cloud metadata, brute force, wordlists.
+OOB_URL = re.compile(r"\{\{interactsh-url\}\}", re.I)
+OOB_MATCH = re.compile(r"interactsh_(protocol|request)", re.I)
+CODE_PROTO = re.compile(r"^\s*-?\s*(code|javascript)\s*:", re.M | re.I)
+FILE_REF = re.compile(r"(?:file://)?(/etc/[A-Za-z0-9_.-]+|[A-Za-z]:?\\?windows\\win\.ini|win\.ini|boot\.ini)", re.I)
+HARMLESS_FILES = {"/etc/passwd", "/etc/hosts", "/etc/hostname", "/etc/issue", "win.ini", "boot.ini"}
+OOB_WAIVES = {"runs a command payload", "tagged as an exploitation primitive", "writes / changes state"}
+
+
+def benign_waivers(body: str) -> tuple[set[str], str]:
+    """Unsafe reasons this template is excused from, and the proof kind ('' if none)."""
+    if CODE_PROTO.search(body):
+        return set(), ""
+    if OOB_URL.search(body) and OOB_MATCH.search(body):
+        return OOB_WAIVES, "oob-callback"
+    files = {f.lower().replace("\\", "/").split("/windows/")[-1] for f in FILE_REF.findall(body)}
+    if files and all(f in HARMLESS_FILES for f in files):
+        return {"reads local files"}, "harmless-file-read"
+    return set(), ""
 SAFE_HINT = re.compile(r"\b(detect|detection|exposure|disclosure|misconfig|default-login|panel)\b", re.I)
 
 
@@ -88,9 +113,12 @@ def audit(rec: dict) -> None:
 
 
 def git(*args: str) -> str:
+    # The lane runs as the scanner user while the repo belongs to the operator, so git's
+    # "dubious ownership" check refused every call and returned "": the cursor stayed empty and
+    # no new template was ever seen (2026-08 to 2026-12). Trust this one directory explicitly.
     try:
-        return subprocess.run(["git", "-C", TEMPLATES, *args], capture_output=True,
-                              text=True, timeout=600).stdout.strip()
+        return subprocess.run(["git", "-c", f"safe.directory={TEMPLATES}", "-C", TEMPLATES, *args],
+                              capture_output=True, text=True, timeout=600).stdout.strip()
     except Exception:
         return ""
 
@@ -165,8 +193,13 @@ def parse_template(path: str) -> dict | None:
         tags = m.group(1).strip()
 
     unsafe = [why for rx, why in UNSAFE if rx.search(body)]
+    waived, proof = benign_waivers(body)
+    if unsafe and proof and set(unsafe) <= waived:
+        unsafe = []
+    else:
+        proof = proof if not unsafe else ""
     return {"path": path, "cve": cve, "severity": sev, "name": name, "tags": tags,
-            "safe": not unsafe, "unsafe_reasons": unsafe,
+            "safe": not unsafe, "unsafe_reasons": unsafe, "proof": proof or "read-only",
             "product_terms": product_terms(name, tags, path)}
 
 
@@ -359,7 +392,11 @@ def main() -> int:
         since = since or old
     head = git("rev-parse", "HEAD")
 
-    paths = new_cve_templates(since)
+    try:
+        pending = json.load(open(PENDING)).get("paths", [])
+    except Exception:
+        pending = []
+    paths = list(dict.fromkeys(pending + new_cve_templates(since)))
     if not paths:
         log(f"no new CVE templates since {since[:8] or '(no cursor)'} — nothing to race")
         save_cursor(head)
@@ -374,9 +411,12 @@ def main() -> int:
     order = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4, "": 5}
     tpls.sort(key=lambda t: (not t["kev"], order.get(t["severity"], 5)))
 
-    fired, findings, skipped = 0, [], []
-    for t in tpls[:a.max_templates]:
+    fired, findings, skipped, leftover = 0, [], [], []
+    for t in tpls:
         tag = "KEV " if t["kev"] else ""
+        if fired >= a.max_templates:
+            leftover.append(t["path"])   # raced next run, not dropped
+            continue
         if not t["safe"]:
             log(f"  REFUSED {tag}{t['cve'] or t['path']} — {', '.join(t['unsafe_reasons'])}")
             skipped.append(t)
@@ -399,8 +439,11 @@ def main() -> int:
                              "kev": t["kev"], "finding_id": fid})
 
     save_cursor(head)
+    if not a.dry_run:
+        json.dump({"paths": leftover, "updated_at": utc()}, open(PENDING, "w"))
     audit({"since": since, "head": head, "new_templates": len(paths),
-           "fired": fired, "refused": len(skipped), "matches": len(findings)})
+           "fired": fired, "refused": len(skipped), "matches": len(findings),
+           "pending": len(leftover)})
 
     os.makedirs(OUT_DIR, exist_ok=True)
     out = os.path.join(OUT_DIR, f"ndayrace_{datetime.now().strftime('%Y-%m-%d')}.md")

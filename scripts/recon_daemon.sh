@@ -588,7 +588,7 @@ export PATH="$PATH:$HOME/go/bin:/usr/local/bin:/usr/local/go/bin"
 
 SCOPE_DB_INTERVAL=${SCOPE_DB_INTERVAL:-86400}
 CVE_KEV_INTERVAL=${CVE_KEV_INTERVAL:-3600}
-CVE_NVD_INTERVAL=${CVE_NVD_INTERVAL:-86400}
+CVE_NVD_INTERVAL=${CVE_NVD_INTERVAL:-3600}   # hourly: incremental lastMod fetch, the race window is hours
 VULN_FEED_INTERVAL=${VULN_FEED_INTERVAL:-3600}
 
 V21_SCOPE_DB="${V21_SCOPE_DB:-$(script_path recon_scope_db.sh)}"
@@ -687,6 +687,11 @@ run_evidence_gate() { v21_killed evidence_gate && return 0; [[ -f "$EVIDENCE_GAT
 # may re-probe a stale finding (target-facing); run_scanner also enforces vpn_down.
 V3_PY_DIR="${V3_PY_DIR:-$(cd "$(dirname "$(script_path recon_evidence_gate.sh)")/../engine" 2>/dev/null && pwd)}"
 REPORTER_INTERVAL="${REPORTER_INTERVAL:-1800}"
+# Autonomous verifier (2026-12-02): replay + Claude three-lens verdict on every confirmed finding.
+# Replaced the deleted recon_ai_review.sh / dormant 2IC routine, so findings no longer sit unjudged.
+# Runs as the operator (Claude auth); its replays go through the egress policy proxy via the env.
+VERIFY_INTERVAL="${VERIFY_INTERVAL:-900}"
+run_verify() { [[ -f "$V3_PY_DIR/verify_findings.py" ]] && python3 "$V3_PY_DIR/verify_findings.py" --limit 10 >>"$LOG_FILE" 2>&1 || true; }
 V3_DIGEST_INTERVAL="${V3_DIGEST_INTERVAL:-86400}"
 run_reporter()  {
   [[ -f "$V3_PY_DIR/reporter.py" ]] && run_scanner python3 "$V3_PY_DIR/reporter.py" >/dev/null 2>&1 || true
@@ -923,7 +928,7 @@ NDAYRACE_INTERVAL="${NDAYRACE_INTERVAL:-3600}"         # hourly — the window b
                                                        # template landing and everyone
                                                        # having scanned with it is hours
 run_ndayrace() { v21_killed ndayrace && return 0; [[ -f "$NDAYRACE_SCRIPT" ]] && \
-  run_scanner python3 "$NDAYRACE_SCRIPT" --max-templates 15 || true; }
+  run_scanner python3 "$NDAYRACE_SCRIPT" --no-pull --max-templates 60 || true; }
 
 # recon_wcd — web-cache deception/poisoning LEAD surfacer (detect-only, cache-busted = never poisons
 # the real cache). CDN-fronted in-scope hosts only. Target-facing → run_scanner. Killswitch: v2_wcd.
@@ -1125,13 +1130,19 @@ run_selfaudit() { [[ -f "$SELFAUDIT_SCRIPT" ]] && bash "$SELFAUDIT_SCRIPT" >>"$L
 #
 # So: pull from git DIRECTLY (authoritative — a commit either arrives or it does not), then
 # ASSERT THE OUTCOME. Never trust an updater's own report of its success.
-NUCLEI_UPDATE_INTERVAL="${NUCLEI_UPDATE_INTERVAL:-86400}"    # daily — CVE detections age fast
+NUCLEI_UPDATE_INTERVAL="${NUCLEI_UPDATE_INTERVAL:-3600}"    # hourly: a new CVE template is the race signal
 NUCLEI_TEMPLATES_DIR="${NUCLEI_TEMPLATES_DIR:-$HOME/nuclei-templates}"
 NUCLEI_MAX_STALE_DAYS="${NUCLEI_MAX_STALE_DAYS:-3}"
 run_nuclei_update() {
   local d="$NUCLEI_TEMPLATES_DIR"
   [[ -d "$d/.git" ]] || { command -v nuclei >/dev/null 2>&1 && nuclei -update-templates -silent >>"$LOG_FILE" 2>&1; return 0; }
   ( cd "$d" || exit 0
+    # A git process that crashed mid-pull leaves .git/index.lock behind and every later pull fails.
+    # That froze the templates for 61 days (2026-10-02 to 2026-12-02) while the stale alarm went to
+    # a channel nobody read. Heal it: lock older than 30 min and no git process in this repo.
+    if [[ -n "$(find .git/index.lock -mmin +30 2>/dev/null)" ]] && ! pgrep -f "git.*${d}" >/dev/null 2>&1; then
+      rm -f .git/index.lock && log "[nuclei-update] removed stale .git/index.lock"
+    fi
     # local churn (TEMPLATES-STATS.json etc.) blocks a ff-only pull; park it, never merge it
     git stash push -u -m "daemon-autostash-$(date +%s)" >/dev/null 2>&1 || true
     timeout 600 git pull --ff-only origin main >>"$LOG_FILE" 2>&1 ||       timeout 600 git pull --ff-only origin master >>"$LOG_FILE" 2>&1 || true
@@ -1280,6 +1291,7 @@ VALIDATE_FAST_SLEEP="${VALIDATE_FAST_SLEEP:-120}"
   supervise_loop "blindxss-plant"     "BLINDXSS_PLANT_INTERVAL"     run_blindxss_plant     &
   supervise_loop "blindxss-correlate" "BLINDXSS_CORRELATE_INTERVAL" run_blindxss_correlate &
   supervise_loop "briefing"       "BRIEFING_INTERVAL"      run_briefing       &
+  supervise_loop "verify"         "VERIFY_INTERVAL"        run_verify         &
   supervise_loop "reporter"       "REPORTER_INTERVAL"      run_reporter       &
   supervise_loop "v3-digest"      "V3_DIGEST_INTERVAL"     run_v3_digest      &
   supervise_loop "screenshot"     "SCREENSHOT_INTERVAL"    run_screenshot     &
