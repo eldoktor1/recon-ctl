@@ -41,6 +41,21 @@ DEFAULT_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
               "(KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36")
 DEFAULT_TAG = "bug-bounty-eldoktor1"
 LOCAL = {"localhost", "127.0.0.1", "::1"}
+# Endpoints the pipeline itself uses, never tested. Several belong to companies that run bug
+# bounties with these very hosts in scope (HackerOne, YesWeHack, Anthropic, GitHub), so the
+# scope lookup would otherwise treat our own API calls as target traffic: decrypt them, tag them
+# and pace them. Tunnelled untouched instead.
+OWN_INFRA = {
+    "api.hackerone.com", "hackerone.com", "api.yeswehack.com", "yeswehack.com", "api.intigriti.com",
+    "bugcrowd.com", "api.anthropic.com", "statsig.anthropic.com", "claude.ai", "console.anthropic.com",
+    "api.github.com", "github.com", "raw.githubusercontent.com", "objects.githubusercontent.com",
+    "codeload.github.com", "discord.com", "discordapp.com", "am.i.mullvad.net", "crt.sh",
+    "services.nvd.nist.gov", "www.cisa.gov", "api.shodan.io", "search.censys.io",
+}
+
+
+def _own(host: str) -> bool:
+    return host in LOCAL or host in OWN_INFRA
 
 
 class EgressPolicy:
@@ -138,7 +153,7 @@ class EgressPolicy:
         clients never see our CA and their TLS is not ours to touch. A failed scope lookup is
         intercepted, so the request hook can refuse it."""
         sni = (data.client_hello.sni or "").lower().rstrip(".")
-        if not sni or sni in LOCAL:
+        if not sni or _own(sni):
             data.ignore_connection = True
             return
         try:
@@ -150,7 +165,7 @@ class EgressPolicy:
 
     async def request(self, flow: http.HTTPFlow) -> None:
         host = (flow.request.pretty_host or "").lower().rstrip(".")
-        if not host or host in LOCAL:
+        if not host or _own(host):
             return
         try:
             key = await self._program(host)
