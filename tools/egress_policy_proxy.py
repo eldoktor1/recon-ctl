@@ -1,0 +1,178 @@
+"""mitmproxy addon: every request to a bug-bounty asset carries that program's required
+identification and is paced to what its rules allow. Run by the daemon as:
+
+    mitmdump -q --listen-host 127.0.0.1 -p 8890 --set confdir=~/recon/state/mitm \
+             --set ssl_insecure=true -s tools/egress_policy_proxy.py
+
+WHY (operator 2026-12-02): the pipeline goes fully active on every program, and most programs
+require their own User-Agent tag or header and ban high-traffic automation. Our tools never sent
+a tag. Doing it per tool would mean editing ~40 lanes and missing some; instead every target-
+facing lane gets HTTP(S)_PROXY pointing here (run_scanner), and this one place applies the rules.
+curl, httpx, nuclei, katana and Python honour the proxy env; dalfox gets --proxy explicitly.
+
+Per request:
+  1. host -> program via scripts/recon_scope_check.sh --batch (cached per host, on disk too).
+  2. In scope: append the program's tag to the User-Agent (never replace), add its headers,
+     and wait for the host's token bucket (rps from tools/program_policy.py: 8/s where rules
+     allow automation, 1/s where they ban it or are unread).
+  3. Not in scope (OAST collectors, S3 endpoints, CDNs a tool fetches): passed through untouched.
+  4. Scope lookup FAILED: refused with 503. Untagged traffic to an unknown asset is the one
+     outcome this exists to prevent, so the failure mode is closed.
+Policy file is re-read when it changes. A per-minute summary goes to state/egress_policy_stats.json.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import subprocess
+import time
+from pathlib import Path
+
+from mitmproxy import http, tls
+
+BASE = Path(os.environ.get("RECON_BASE", os.path.expanduser("~/recon")))
+REPO = Path(os.environ.get("RECON_REPO", os.path.expanduser("~/recon-ctl")))
+POLICY = BASE / "state" / "program_policy.json"
+HOSTMAP = BASE / "state" / "egress_host_program.json"
+STATS = BASE / "state" / "egress_policy_stats.json"
+SCOPE = REPO / "scripts" / "recon_scope_check.sh"
+DEFAULT_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+              "(KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36")
+DEFAULT_TAG = "bug-bounty-eldoktor1"
+LOCAL = {"localhost", "127.0.0.1", "::1"}
+
+
+class EgressPolicy:
+    def __init__(self) -> None:
+        self.policy: dict = {}
+        self.policy_mtime = 0.0
+        self.hostmap: dict[str, str | None] = {}
+        self.buckets: dict[str, list[float]] = {}   # host -> [tokens, last_ts]
+        self.locks: dict[str, asyncio.Lock] = {}
+        self.lookup_lock = asyncio.Lock()
+        self.stats: dict[str, dict[str, int]] = {}
+        self.stats_ts = time.time()
+        try:
+            self.hostmap = json.loads(HOSTMAP.read_text())
+        except (OSError, ValueError):
+            self.hostmap = {}
+        self._load_policy()
+
+    # ------------------------------------------------------------------ policy
+    def _load_policy(self) -> None:
+        try:
+            m = POLICY.stat().st_mtime
+        except OSError:
+            return
+        if m != self.policy_mtime:
+            try:
+                self.policy = json.loads(POLICY.read_text()).get("programs", {})
+                self.policy_mtime = m
+            except ValueError:
+                pass
+
+    def _rules(self, key: str) -> dict:
+        self._load_policy()
+        p = self.policy.get(key)
+        if p:
+            return p
+        platform = key.split(":", 1)[0]
+        return {"ua_append": DEFAULT_TAG, "headers": {}, "mode": "low", "rps": 1.0, "platform": platform}
+
+    # ------------------------------------------------------------------ scope
+    def _scope_lookup(self, host: str) -> str | None:
+        """'platform:handle' for an in-scope host, '' for out of scope. Raises on failure."""
+        out = subprocess.run(["bash", str(SCOPE), "--batch"], input=host + "\n",
+                             capture_output=True, text=True, timeout=60)
+        if out.returncode != 0 or not out.stdout.strip():
+            raise RuntimeError(f"scope check failed: rc={out.returncode}")
+        row = json.loads(out.stdout.strip().splitlines()[0])
+        if row.get("in_scope") and not row.get("out_of_scope") and row.get("program"):
+            return f"{row.get('platform')}:{row.get('program')}"
+        return ""
+
+    async def _program(self, host: str) -> str | None:
+        if host in self.hostmap:
+            return self.hostmap[host]
+        async with self.lookup_lock:
+            if host in self.hostmap:
+                return self.hostmap[host]
+            key = await asyncio.to_thread(self._scope_lookup, host)
+            self.hostmap[host] = key
+            try:
+                tmp = HOSTMAP.with_suffix(".tmp")
+                tmp.write_text(json.dumps(self.hostmap))
+                tmp.replace(HOSTMAP)
+            except OSError:
+                pass
+            return key
+
+    # ------------------------------------------------------------------ pacing
+    async def _pace(self, host: str, rps: float) -> None:
+        lock = self.locks.setdefault(host, asyncio.Lock())
+        async with lock:
+            tokens, last = self.buckets.get(host, [1.0, time.monotonic()])
+            now = time.monotonic()
+            tokens = min(max(rps, 1.0), tokens + (now - last) * rps)
+            if tokens < 1.0:
+                await asyncio.sleep((1.0 - tokens) / rps)
+                now = time.monotonic()
+                tokens = 1.0
+            self.buckets[host] = [tokens - 1.0, now]
+
+    def _count(self, key: str, what: str) -> None:
+        s = self.stats.setdefault(key, {})
+        s[what] = s.get(what, 0) + 1
+        if time.time() - self.stats_ts >= 60:
+            try:
+                STATS.write_text(json.dumps({"window_end": int(time.time()), "by_program": self.stats}, indent=1))
+            except OSError:
+                pass
+            self.stats, self.stats_ts = {}, time.time()
+
+    # ------------------------------------------------------------------ hooks
+    async def tls_clienthello(self, data: tls.ClientHelloData) -> None:
+        """Only decrypt traffic to in-scope assets. Everything else the daemon reaches (Claude,
+        GitHub, NVD, Shodan, crt.sh, Discord, OAST collectors) is tunnelled untouched, so those
+        clients never see our CA and their TLS is not ours to touch. A failed scope lookup is
+        intercepted, so the request hook can refuse it."""
+        sni = (data.client_hello.sni or "").lower().rstrip(".")
+        if not sni or sni in LOCAL:
+            data.ignore_connection = True
+            return
+        try:
+            key = await self._program(sni)
+        except Exception:  # noqa: BLE001
+            return
+        if not key:
+            data.ignore_connection = True
+
+    async def request(self, flow: http.HTTPFlow) -> None:
+        host = (flow.request.pretty_host or "").lower().rstrip(".")
+        if not host or host in LOCAL:
+            return
+        try:
+            key = await self._program(host)
+        except Exception as e:  # noqa: BLE001
+            self._count("_lookup_failed", "refused")
+            flow.response = http.Response.make(
+                503, f"egress-policy: scope lookup failed for {host}: {e}".encode(),
+                {"Content-Type": "text/plain"})
+            return
+        if not key:
+            self._count("_out_of_scope", "passed")
+            return
+        rules = self._rules(key)
+        ua = flow.request.headers.get("User-Agent", "").strip() or DEFAULT_UA
+        tag = (rules.get("ua_append") or DEFAULT_TAG).strip()
+        if tag and tag not in ua:
+            ua = f"{ua} {tag}"
+        flow.request.headers["User-Agent"] = ua
+        for name, value in (rules.get("headers") or {}).items():
+            flow.request.headers[name] = value
+        await self._pace(host, float(rules.get("rps") or 1.0))
+        self._count(key, "tagged")
+
+
+addons = [EgressPolicy()]

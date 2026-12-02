@@ -78,7 +78,7 @@ for url in "${urls[@]}"; do
   # dalfox DOM + headless EXECUTION verify. --skip-bav = no basic-other-vuln noise; GET; polite.
   # --waf-evasion: on WAF detection dalfox self-throttles (worker=1, 3s delay) → protects the
   #   shared Mullvad exit from a ban while confirming (anti-burn; near-zero cost otherwise).
-  out="$(timeout "$DOMXSS_TIMEOUT" "$DALFOX" url "$url" --deep-domxss --force-headless-verification \
+  out="$(timeout "$DOMXSS_TIMEOUT" "$DALFOX" url "$url" --deep-domxss --force-headless-verification ${HTTPS_PROXY:+--proxy "$HTTPS_PROXY"} \
         --waf-evasion --skip-bav -w 1 --delay "$DOMXSS_DELAY" --timeout 30 --format plain --silence 2>/dev/null)"
   printf '%s\n' "$url" >> "$SEEN"; tested=$((tested+1))
   printf '%s' "$out" | grep -qE '\[POC\]' || continue

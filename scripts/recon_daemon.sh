@@ -152,6 +152,45 @@ _egress_acquire() {   # prints the claimed slot path (or empty after soft-timeou
 }
 _egress_release() { [[ -n "${1:-}" ]] && rm -f "$1" 2>/dev/null || true; }
 
+# ---- Egress policy proxy (2026-12-02) ----------------------------------------------------
+# mitmdump + tools/egress_policy_proxy.py on 127.0.0.1:8890. Target-facing traffic only is
+# decrypted (the addon tunnels every out-of-scope host untouched), so clients need to trust its
+# CA for in-scope hosts: Go tools and Python read SSL_CERT_FILE, curl CURL_CA_BUNDLE, Node
+# NODE_EXTRA_CA_CERTS. The bundle is the system store plus the proxy CA.
+EGRESS_PROXY_PORT="${EGRESS_PROXY_PORT:-8890}"
+EGRESS_POLICY_PROXY="http://127.0.0.1:${EGRESS_PROXY_PORT}"
+MITM_DIR="$STATE_DIR/mitm"
+EGRESS_ADDON="${EGRESS_ADDON:-$SCRIPT_DIR/../tools/egress_policy_proxy.py}"
+EGRESS_ENV=(
+  HTTP_PROXY="$EGRESS_POLICY_PROXY" HTTPS_PROXY="$EGRESS_POLICY_PROXY"
+  http_proxy="$EGRESS_POLICY_PROXY" https_proxy="$EGRESS_POLICY_PROXY"
+  NO_PROXY="localhost,127.0.0.1,::1" no_proxy="localhost,127.0.0.1,::1"
+  EGRESS_POLICY_PROXY="$EGRESS_POLICY_PROXY"
+  SSL_CERT_FILE="$MITM_DIR/ca-bundle.pem" REQUESTS_CA_BUNDLE="$MITM_DIR/ca-bundle.pem"
+  CURL_CA_BUNDLE="$MITM_DIR/ca-bundle.pem" NODE_EXTRA_CA_CERTS="$MITM_DIR/mitmproxy-ca-cert.pem"
+)
+_egress_proxy_up() { (exec 3<>"/dev/tcp/127.0.0.1/${EGRESS_PROXY_PORT}") 2>/dev/null; }
+ensure_ca_bundle() {
+  [[ -s "$MITM_DIR/mitmproxy-ca-cert.pem" ]] || return 1
+  if [[ ! -s "$MITM_DIR/ca-bundle.pem" || "$MITM_DIR/mitmproxy-ca-cert.pem" -nt "$MITM_DIR/ca-bundle.pem" ]]; then
+    cat /etc/ssl/certs/ca-certificates.crt "$MITM_DIR/mitmproxy-ca-cert.pem" > "$MITM_DIR/ca-bundle.pem.tmp" \
+      && mv "$MITM_DIR/ca-bundle.pem.tmp" "$MITM_DIR/ca-bundle.pem"
+    chmod 644 "$MITM_DIR/ca-bundle.pem" "$MITM_DIR/mitmproxy-ca-cert.pem" 2>/dev/null || true
+  fi
+}
+# Program rules the proxy enforces (required tags/headers, automation level), refreshed daily
+# from the YesWeHack and HackerOne APIs. Platform traffic only, no target traffic.
+PROGRAM_POLICY_INTERVAL="${PROGRAM_POLICY_INTERVAL:-86400}"
+run_program_policy() { python3 "$SCRIPT_DIR/../tools/program_policy.py" >>"$LOG_FILE" 2>&1 || true; }
+
+run_egress_proxy() {
+  mkdir -p "$MITM_DIR"
+  # stream_large_bodies: a heapdump or bucket object streams through instead of being buffered.
+  mitmdump -q --listen-host 127.0.0.1 -p "$EGRESS_PROXY_PORT" --set confdir="$MITM_DIR" \
+    --set ssl_insecure=true --set stream_large_bodies=1m -s "$EGRESS_ADDON" \
+    </dev/null >>"$LOG_DIR/egress_proxy.log" 2>&1
+}
+
 run_scanner() {
   # Hard VPN gate: never launch a target-facing scanner while egress is not on
   # Mullvad. recon_vpnguard maintains $STATE_DIR/vpn_down.
@@ -178,36 +217,18 @@ run_scanner() {
     AI_REVIEW_BATCH="${AI_REVIEW_BATCH:-15}"
     PATH="$PATH"
   )
-  # Multi-tunnel egress (opt-in: MULTITUNNEL=1). Round-robin a Mullvad gluetun proxy
-  # (scripts/recon_multitunnel.sh) per invocation so target traffic spreads across N
-  # exit IPs = anti-ban throughput. Localhost/ES excluded so ingest stays direct.
-  # Fail-closed (gluetun FIREWALL=on) and the containers sit behind the host Mullvad,
-  # so the worst case is a Mullvad IP, never the real ISP. Flag off => behaviour unchanged.
-  # SMART-SCOPED: only the CONFIRM + UNIQUE + IMPACT-CHAIN lanes get the proxy pool (MT_LANES) —
-  # the commodity validate/portscan bulk drain stays on the single host exit, so the scarce IPs
-  # buy findings (confirm throughput on dup-proof leads), not raw fps over commodity hosts.
-  # 2026-08-22: the IMPACT CHAINS were added. They were excluded when the pool was scoped to the
-  # param/XSS lanes, which left every chain that actually recovers credentials — actuator/env,
-  # bucket loot, port-proto, leak-chain, freshchain, gql-chain, cognito, n-day — sharing ONE exit
-  # and ONE rate budget with the ai-hunter's safe probes. That shared budget is what armed the
-  # host cooldowns behind the `blocked` hypotheses. These are precisely the lanes worth spending
-  # scarce IPs on under the CHAIN-TO-IMPACT law. safe_probe_worker.py rotates the same pool.
-  local _mtlanes="${MT_LANES:-recon_params|recon_param_confirm|recon_xss_confirm|recon_domxss_confirm|recon_dast|recon_ssrf_oob|recon_kr|recon_graphql|recon_actuator_chain|recon_port_proto|recon_leak_chain|recon_freshchain|recon_graphql_chain|recon_bucket_scanner|recon_cognito|recon_authdiff|recon_nday|recon_ndayrace|recon_wcd|recon_jsintel|recon_autoswagger|recon_panel_chain}"
-  if [[ "${MULTITUNNEL:-0}" == "1" && "${2##*/}" =~ ^(${_mtlanes}) ]]; then
-    local _mtlist="${MT_PROXY_LIST:-$STATE_DIR/egress_proxies.txt}"
-    local _mtrr="${MT_RR_FILE:-$STATE_DIR/egress_rr.idx}"
-    if [[ -s "$_mtlist" ]]; then
-      local -a _mtp; mapfile -t _mtp < "$_mtlist"
-      local _mtn="${#_mtp[@]}"
-      if (( _mtn > 0 )); then
-        local _mti=$(( $(cat "$_mtrr" 2>/dev/null || echo 0) % _mtn ))
-        local _mtpx="${_mtp[$_mti]}"
-        echo $(( _mti + 1 )) > "$_mtrr" 2>/dev/null || true
-        env_args+=( HTTP_PROXY="$_mtpx" HTTPS_PROXY="$_mtpx" http_proxy="$_mtpx" https_proxy="$_mtpx" \
-                    NO_PROXY="localhost,127.0.0.1,::1" no_proxy="localhost,127.0.0.1,::1" )
-        log "[run_scanner] multitunnel: ${2##*/} via $_mtpx ($((_mti+1))/$_mtn)"
-      fi
+  # EGRESS POLICY PROXY (2026-12-02). Every target-facing lane sends through
+  # tools/egress_policy_proxy.py, which appends each program's required User-Agent tag, adds its
+  # headers and paces each host to what that program's rules allow (tools/program_policy.py).
+  # It replaced the multi-tunnel round-robin that used to sit here: a lane handed a gluetun proxy
+  # would reach targets untagged. Fail closed: proxy down => the lane is not launched.
+  if [[ "${EGRESS_POLICY:-1}" == "1" ]]; then
+    if ! _egress_proxy_up; then
+      log "[run_scanner] BLOCKED — egress policy proxy down, refusing to launch: $*"
+      _egress_release "$_eslot"
+      return 0
     fi
+    env_args+=( "${EGRESS_ENV[@]}" )
   fi
   local rc
   # Per-loop memory BACKSTOP (2026-06-24). The recurring WSL crash was ONE uid-996
@@ -1170,6 +1191,25 @@ VALIDATE_FAST_SLEEP="${VALIDATE_FAST_SLEEP:-120}"
   # VPN leak guard FIRST — it must be watching before any scanner egresses.
   supervise_loop "vpnguard"      "VPNGUARD_INTERVAL"   run_vpnguard      &
 
+  # Egress policy proxy SECOND: every target-facing lane needs it, and run_scanner refuses to
+  # launch while it is down. The daemon's own children (lanes not launched via run_scanner, e.g.
+  # jsintel, the hunter's safe probes, the confirm lanes) inherit the same env, so they go
+  # through it too. Exported even if it is slow to start: a lane then fails to connect, which is
+  # closed, rather than reaching a target untagged.
+  if [[ "${EGRESS_POLICY:-1}" == "1" ]]; then
+    (
+      while [[ "$SHUTDOWN" -eq 0 ]]; do
+        ensure_ca_bundle || true
+        run_egress_proxy || log "[egress-proxy] exited, restarting in 5s"
+        sleep 5
+      done
+    ) &
+    for _w in $(seq 1 45); do _egress_proxy_up && break; sleep 1; done
+    _egress_proxy_up && log "[egress-proxy] up on $EGRESS_POLICY_PROXY" || log "[egress-proxy] NOT up yet — lanes stay blocked until it is"
+    for _w in $(seq 1 10); do ensure_ca_bundle && break; sleep 1; done
+    export "${EGRESS_ENV[@]}"
+  fi
+
   supervise_loop "validate"      "VALIDATE_SLEEP"      run_validate      &
   supervise_loop "validate-fast" "VALIDATE_FAST_SLEEP" run_validate_fast &
   supervise_loop "discovery"     "DISCOVERY_SLEEP"     run_discovery     &
@@ -1179,6 +1219,7 @@ VALIDATE_FAST_SLEEP="${VALIDATE_FAST_SLEEP:-120}"
 
   # V21 sub-loops
   supervise_loop "scope-db"  "SCOPE_DB_INTERVAL" run_scope_db   &
+  supervise_loop "program-policy" "PROGRAM_POLICY_INTERVAL" run_program_policy &
   supervise_loop "cve-kev"   "CVE_KEV_INTERVAL"  run_cve_kev    &
   supervise_loop "cve-nvd"   "CVE_NVD_INTERVAL"  run_cve_nvd    &
   supervise_loop "vuln-feed" "VULN_FEED_INTERVAL" run_vuln_feed &

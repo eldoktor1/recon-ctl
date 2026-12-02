@@ -51,8 +51,16 @@ _PROXY_RR   = os.environ.get("SAFE_PROBE_PROXY_RR",
 _PROXY_ON   = os.environ.get("SAFE_PROBE_PROXY", "1") != "0"
 
 
+# EGRESS POLICY PROXY (2026-12-02): when the daemon runs the policy proxy, every probe goes
+# through it, so each program's required User-Agent tag and rate limit are applied. There is
+# no direct fallback in that mode: a direct retry would reach the target untagged.
+_POLICY_PROXY = os.environ.get("EGRESS_POLICY_PROXY", "").strip()
+
+
 def _pick_proxy():
     """Round-robin the next healthy exit. Returns None to go direct (always safe)."""
+    if _POLICY_PROXY:
+        return _POLICY_PROXY
     if not _PROXY_ON:
         return None
     try:
@@ -179,7 +187,7 @@ def probe(url, method="GET"):
     # that as "the target refused us" and either withholds a real lead or reasons over nothing.
     proxy = _pick_proxy()
     egress = proxy or "direct"
-    attempts = [proxy, None] if proxy else [None]
+    attempts = [proxy] if _POLICY_PROXY else ([proxy, None] if proxy else [None])
     last_exc = None
     for attempt_proxy in attempts:
         handlers = [ur.HTTPSHandler(context=_CTX), _NoRedirect()]

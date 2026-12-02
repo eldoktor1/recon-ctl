@@ -245,7 +245,7 @@ while IFS=$'\t' read -r host url fresh; do
     # (any stored field can surface in an admin console), else the gf-xss candidates.
     dfx_input="${classfile[xss]:-$urls}"; dfx_sink="$host_findings"
     [[ -n "${DAST_BLIND_ONLY:-}" ]] && dfx_sink=/dev/null
-    timeout "$DALFOX_TIMEOUT" "$DALFOX" pipe --silence --no-color --skip-bav --format json \
+    timeout "$DALFOX_TIMEOUT" "$DALFOX" pipe --silence --no-color --skip-bav --format json ${HTTPS_PROXY:+--proxy "$HTTPS_PROXY"} \
       -w "$DALFOX_WORKERS" --delay "$DALFOX_DELAY" "${dfx_xss[@]}" \
       < "$dfx_input" 2>/dev/null \
       | jq -c --arg host "$host" 'select(type=="object") | {host:$host, tool:"dalfox", type:(.type // "XSS"), url:(.data // .url // ""), severity:(.severity // "medium"), evidence:(.message // .poc // "")}' 2>/dev/null \

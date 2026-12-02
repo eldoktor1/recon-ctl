@@ -793,7 +793,7 @@ PY
     local dfx_auth=()
     [[ -n "$AUTH_COOKIE" ]] && dfx_auth+=(--cookie "$AUTH_COOKIE")
     [[ -n "$AUTH_HEADER" ]] && dfx_auth+=(--header "$AUTH_HEADER")
-    "$DALFOX" pipe --silence --no-color --no-spinner --skip-bav --skip-mining-all --waf-evasion \
+    "$DALFOX" pipe --silence --no-color --no-spinner --skip-bav --skip-mining-all --waf-evasion ${HTTPS_PROXY:+--proxy "$HTTPS_PROXY"} \
       --delay "$DALFOX_DELAY" --worker 1 --timeout 12 --user-agent "$ua" "${dfx_auth[@]}" \
       --format plain < "$WORK/urls.txt" 2>/dev/null | tee "$WORK/dalfox.raw" || true
     # FP GATE (recon_xss_poc_verify.py): dalfox's headless check false-positives on inert
