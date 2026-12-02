@@ -41,41 +41,18 @@ discord_post() {
   return 1
 }
 
-# NOTIFICATION POLICY (2026-07-23, operator): Discord is for CRUCIAL /
-# IMMEDIATE-ATTENTION signals ONLY. Everything else (nightly digest, fresh
-# blood, vuln/cve/port/bypass template hits, research digests) is surfaced in
-# the recon-ui worklist instead of pinging. This is enforced HERE, at the single
-# choke point, so no call site needs to change: any channel not on the allowlist
-# resolves to an EMPTY hook and therefore stays silent.
-#   ALLOWED (immediate), TWO channels only (operator 2026-09-13, #digest and #takeovers
-#   deleted): review (a CONFIRMED find, any class, any severity, phone push ON)
-#            ops    (machine state you must act on: egress/vpn, burn, halt, killswitch)
-#   The test for either: "would you act on this within the hour?" If not, it is a FILE
-#   the operator pulls (briefings/, docs/research/), not a notification.
-# Override with RECON_DISCORD_ALLOW="review ops ...".
-RECON_DISCORD_ALLOW="${RECON_DISCORD_ALLOW:-review ops}"
+# NOTIFICATION POLICY (operator 2026-12-02): ONE Discord channel, for "absolutely what I need
+# to see, a confirmed finding or vuln". Its only poster is engine/notify_finding.py, which posts
+# a finding once, when Claude's verdict is `real`. Every name the lanes ask for here (review,
+# vulns, takeovers, ops, fresh, cve, digest, ...) resolves to an EMPTY hook, so raw lane hits,
+# machine-state alerts and digests stay silent without editing each call site. Machine state
+# (VPN, burn, halts) is in the recon-ui and the logs, not on the phone.
+# The `findings` name is kept resolvable so a script can reach the channel deliberately.
+RECON_DISCORD_ALLOW="${RECON_DISCORD_ALLOW:-findings}"
 
-# Resolve the webhook for a named channel from its dedicated file ONLY.
-# Channels: fresh | takeovers | vulns | cve | health
-# Files:    ~/.recon_discord_<channel>
-# If the file is missing/empty, returns nothing — that channel simply doesn't
-# send (no legacy fallback; the old ~/.recon_discord / _kev scheme is retired).
+# Resolve the webhook for a named channel from its file. Absent file => silent.
 discord_hook() {
-  # v3.2: resolve from a SHARED dir first so both users (d0k validation agent +
-  # reconrun scanners) find the same webhook without per-home duplication. Order:
-  # per-user file (back-compat) -> $RECON_DISCORD_DIR -> the shared state dir.
-  # v3 channels: review | takeovers | ops | digest. Absent file => channel silent.
   local ch="$1" f
-  # Channel consolidation 2026-09-13. Two channels survive; legacy names are folded here
-  # rather than edited at every call site. A finding is a finding, so takeovers and vulns
-  # land in #review (with their class in the message, not in the channel name). Surface and
-  # intel feeds go silent: fresh CT and CVE digests are not actionable within the hour, so
-  # they belong in files (briefings/, docs/research/), which is where they already are.
-  case "$ch" in
-    takeovers|vulns) ch="review" ;;
-    fresh|cve|health|digest) return 0 ;;
-  esac
-  # Policy gate: a channel off the allowlist is silent regardless of its file.
   case " ${RECON_DISCORD_ALLOW} " in
     *" ${ch} "*) : ;;
     *) return 0 ;;

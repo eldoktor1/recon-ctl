@@ -657,7 +657,11 @@ run_evidence_gate() { v21_killed evidence_gate && return 0; [[ -f "$EVIDENCE_GAT
 V3_PY_DIR="${V3_PY_DIR:-$(cd "$(dirname "$(script_path recon_evidence_gate.sh)")/../engine" 2>/dev/null && pwd)}"
 REPORTER_INTERVAL="${REPORTER_INTERVAL:-1800}"
 V3_DIGEST_INTERVAL="${V3_DIGEST_INTERVAL:-86400}"
-run_reporter()  { [[ -f "$V3_PY_DIR/reporter.py" ]] && run_scanner python3 "$V3_PY_DIR/reporter.py" >/dev/null 2>&1 || true; }
+run_reporter()  {
+  [[ -f "$V3_PY_DIR/reporter.py" ]] && run_scanner python3 "$V3_PY_DIR/reporter.py" >/dev/null 2>&1 || true
+  # Backstop for the one Discord channel: post any `real` finding the verdict hook missed.
+  [[ -f "$V3_PY_DIR/notify_finding.py" ]] && python3 "$V3_PY_DIR/notify_finding.py" --sweep >/dev/null 2>&1 || true
+}
 run_v3_digest() { [[ -f "$V3_PY_DIR/observability.py" ]] && run_scanner python3 "$V3_PY_DIR/observability.py" >/dev/null 2>&1 || true; }
 
 # NOTE: the ai-review / ai-monitor / ai-idor daemon loops were RETIRED — the 2IC routine agent

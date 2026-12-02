@@ -366,6 +366,20 @@ def record_ai_verdict(conn, finding_id: int, verdict: str, confidence: float, re
             (verdict, confidence, reason, now, now, finding_id))
         row = conn.execute("SELECT host,signal_class,vuln_class,state FROM findings WHERE id=?", (finding_id,)).fetchone()
         _audit(conn, finding_id, "ai-verdict", row["state"] if row else None, verdict, f"conf={confidence}: {reason[:120]}")
+    if verdict == "real":
+        # The one Discord channel (operator 2026-12-02): a REAL verdict posts the finding once.
+        # Best effort: a failed post is retried by `notify_finding.py --sweep`, never by failing
+        # the verdict write.
+        try:
+            import importlib.util
+            spec = importlib.util.spec_from_file_location(
+                "notify_finding", os.path.join(os.path.dirname(os.path.abspath(__file__)), "notify_finding.py"))
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)  # type: ignore[union-attr]
+            mod.notify_id(int(finding_id))
+        except Exception as e:  # noqa: BLE001
+            import sys
+            print(f"[state] notify_finding failed for #{finding_id}: {e}", file=sys.stderr)
     if verdict == "fp" and row is not None:
         # adversarially-disproven -> dismiss + remember the signature so we never re-surface it.
         # Retract from WHATEVER non-terminal state it is in: a re-judged FP must be pulled out
