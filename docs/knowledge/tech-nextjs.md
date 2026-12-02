@@ -128,6 +128,17 @@ Source: https://zhero-web-sec.github.io/research-and-things/re-cache-excessive-r
 ### Applied research — kb-enrich (2026-07-11)
 
 ## CVE-2026-44578 ⚠️ — WebSocket-upgrade SSRF (unauth, SELF-HOSTED only)
+
+**Verified 2026-11-21:** advisory is real, GHSA-c4j6-fc7j-m34r (2026-05-11). Fixed only in 15.5.16 and 16.2.5;
+**no 14.x fix**, so every 13.4.13+ / 14.x self-hosted app is in range. Trigger: absolute-form request line
+(`GET http://<target>/ HTTP/1.1`) + `Connection: Upgrade` / `Upgrade: websocket`; target port is forced to 80;
+the upstream response is piped back in-band (non-blind). Source: hadrian.io writeup.
+**CloudFront in front kills it:** CloudFront routes on the absolute-form host, so a foreign target gets an edge
+403 ("request could not be satisfied"), and an own-host target is rewritten to origin-form (same 502 as a plain
+upgrade control). Control first: a plain WS upgrade to `/` that returns `502 awselb/2.0` proves upgrades reach
+Next behind an ALB. Only a directly reachable origin (no CDN) is testable; benign proof = `http://example.com/`
+reflected back, never internal/metadata. (Seen on external.brand.audible.com, Next 14.2.35.)
+
 (verify CVE-id↔advisory vs GitHub Security Advisories / NVD before minting — LLM-sourced, and the proposal's
 trigger payload was truncated so the exact request line is unconfirmed.)
 

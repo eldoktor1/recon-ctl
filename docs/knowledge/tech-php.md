@@ -51,3 +51,13 @@ Reusable fingerprints for identifying PHP frameworks from passive signals (heade
 SOAP endpoint found + PHP version confirmed unpatched → LEAD. Do NOT send malformed SOAP body (exploitation, not detection). Version + endpoint = submittable n-day LEAD for programs that reward infra CVEs.
 
 Sources: [cybersecuritynews](https://cybersecuritynews.com/php-soap-extension-vulnerabilities/) · [NVD](https://nvd.nist.gov/vuln/detail/CVE-2026-6722)
+
+## Laravel additions (2026-11-28, cross-checked against the Claude-BugHunter `hunt-laravel` skill, read as reference only)
+- CVE-2024-52301: with `register_argc_argv=On`, the query string is parsed as CLI args, so `?--env=local` can flip
+  APP_ENV over HTTP (debug pages, local/testing config). Fixed 11.31.0 / 10.48.23 / 9.52.17. One request, read-only.
+- Signed URLs (`URL::signedRoute`, `?signature=`): change a NON-signature parameter or append one; a 200 means the
+  signature does not cover it. Also check `temporarySignedRoute` expiry handling.
+- Precognition (`Precognition: true`, optional `Precognition-Validate-Only: field,...`): the request runs route
+  middleware + FormRequest validation and returns 204/422 without running the controller. Useful as a validation
+  oracle (which fields exist, which values are accepted, existence checks in `exists:` rules) and to see whether
+  FormRequest `authorize()` runs before validation on a foreign object id.
