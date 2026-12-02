@@ -101,3 +101,11 @@ not something the OOB-only confirm primitive needs to exploit.
 - intigriti.com/researchers/blog/hacking-tools/exploiting-pdf-generators-a-complete-guide-to-finding-ssrf-vulnerabilities-in-pdf-generators
 - gecko.security/blog/ssrf-file-upload-processing-prevention-guide
 - blackhillsinfosec.com/hunting-for-ssrf-bugs-in-pdf-generators/
+
+## Blind vs full-read gate (2026-11-28)
+Many programs (Infomaniak YWH explicitly) exclude BLIND SSRF (DNS/HTTP pingback only). Settle which one you have
+with one request before scoring: fetch something with a known body and see whether that body comes back. If the
+feature is blind, look for the feature's OUTPUT channel instead of the HTTP response: imports that store what they
+fetched (file import into a drive, mailbox import, calendar subscription, media upload from URL, thumbnail or PDF
+render) turn a blind fetch into a readable one, because the fetched content becomes an object you can open.
+Attribute the callback to one parameter and run a negative control (a parameter that should not fetch).
