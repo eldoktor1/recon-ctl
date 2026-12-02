@@ -515,6 +515,16 @@ supervise_loop() {
       sleep 15
       continue
     fi
+    # LANE ALLOWLIST (operator 2026-12-02): when state/lane_allow exists, only the loops named
+    # in it run (one name per line, `#` comments allowed); every other loop idles. This runs the
+    # pipeline in a restricted mode (e.g. passive watch only, while per-program User-Agent and
+    # rate rules are not yet enforced) without a killswitch per lane, many of which have none.
+    # Re-read every iteration, so editing the file takes effect live. vpnguard always runs.
+    if [[ "$name" != "vpnguard" && -f "$STATE_DIR/lane_allow" ]] && \
+       ! sed 's/#.*//; s/[[:space:]]//g' "$STATE_DIR/lane_allow" | grep -qxF "$name"; then
+      sleep 60
+      continue
+    fi
     load_runtime_env  # so children always see fresh env (re-checks AC/battery)
     local sleep_secs="${!sleep_var}"
 
