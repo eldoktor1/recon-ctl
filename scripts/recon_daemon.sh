@@ -1155,17 +1155,8 @@ VALIDATE_FAST_SLEEP="${VALIDATE_FAST_SLEEP:-120}"
 # The real takeover lane is alive and correct above: supervise_loop "takeover" ->
 # run_takeover -> python3 recon_takeover.py on feed_hosts, every 8h, claimability-verified.
 # Debloat doctrine: retire the dead path rather than leave a loop that only logs errors.
-
-BOT_SCRIPT="${BOT_SCRIPT:-$(script_path recon_discord_bot.sh)}"
-run_discord_bot() {
-  [[ -f "$BOT_SCRIPT" ]] || { log "[bot] not found, skipping"; return 0; }
-  [[ -f "$HOME/.recon_discord_bot" && -f "$HOME/.recon_discord_allowed_uid" && -f "$HOME/.recon_discord_channel_id" ]] || {
-    log "[bot] credentials not configured, skipping (see RUNBOOK.md setup)"
-    return 0
-  }
-  log "[bot] launching"
-  bash "$BOT_SCRIPT"
-}
+# (The Discord remote-control bot was removed the same way on 2026-12-02, operator: "no more
+#  discord bot". Discord is now one webhook channel, posted only by engine/notify_finding.py.)
 
 # ---- Master loop ----
 {
@@ -1255,16 +1246,8 @@ run_discord_bot() {
   supervise_loop "nuclei-update"  "NUCLEI_UPDATE_INTERVAL" run_nuclei_update  &
 
     # Long-running — supervised with simple restart loops
-  # (the takeover_hunter restart loop lived here and was removed 2026-09-13 — see the note by
-  #  BOT_SCRIPT. The takeover lane runs on its own supervise_loop like every other lane.)
-  (
-    while [[ "$SHUTDOWN" -eq 0 ]]; do
-      # Bot egresses to Discord — also pause it while VPN is down.
-      if [[ -f "$STATE_DIR/vpn_down" ]]; then sleep 30; continue; fi
-      run_discord_bot || log "[bot] died, restarting in 60s"
-      sleep 60
-    done
-  ) &
+  # (the takeover_hunter restart loop lived here and was removed 2026-09-13, see the note above
+  #  the master loop. The takeover lane runs on its own supervise_loop like every other lane.)
   (
     # Persistent blind-XSS OOB collector (interactsh-client). Long-lived like the gungnir
     # CT listener: it MUST keep polling to catch fires that land hours/days after a plant,

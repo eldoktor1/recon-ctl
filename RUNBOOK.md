@@ -426,13 +426,8 @@ Inspect:
 | `/etc/sudoers.d/recon-safe-preflight` | Narrow NOPASSWD rule for preflight only |
 | `C:\recon\start_recon_hidden.vbs` | Hidden Windows WSL startup wrapper |
 | `~/.recon_es_pass` | ES password |
-| `~/recon/state/discord/review` | Webhook → #review (Claude `real`/`needs-human` → APPROVE/DISMISS/INVESTIGATE) |
-| `~/recon/state/discord/takeovers` | Webhook → #takeovers (first-blood candidates) |
-| `~/recon/state/discord/ops` | Webhook → #ops (halts / vpn / nuclei auto-disable) |
-| `~/recon/state/discord/digest` | Webhook → #digest (daily brief) |
-| `~/.recon_discord_bot` | Discord bot token (optional inbound command bot) |
-| `~/.recon_discord_allowed_uid` | Allowed Discord user ID (inbound bot) |
-| `~/.recon_discord_channel_id` | Allowed Discord channel ID (inbound bot) |
+| `~/recon/state/discord/findings` | The one Discord webhook (2026-12-02): findings judged real, posted by `engine/notify_finding.py`. Nothing else posts |
+| `~/recon/state/lane_allow` | When present, only the daemon loops named in it run (restricted modes, e.g. passive watch) |
 | `~/.recon_es_netrc` | ES credentials (netrc) |
 | `~/.recon_submissions.jsonl` | Submission history |
 | `~/recon/queue/inbox/` | Pending batches |

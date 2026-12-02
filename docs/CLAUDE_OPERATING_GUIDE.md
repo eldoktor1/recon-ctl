@@ -50,10 +50,9 @@ offline; raw ES queries need the kali→localhost hop up.
 - **VPN gate:** `state/vpn_down` present ⇒ all scanning paused (fail-closed). Absent ⇒ egress ok.
 - **Killswitches:** `ls state/kill/` — any `v2_<lane>` file disables that lane. Empty ⇒ all enabled.
 - **Lane liveness:** each lane drops a `state/<lane>.lock` and logs to `logs/`; compare mtime to cadence (§4).
-- **Notifications:** finding alerts go via **webhooks** (`discord_hook`/`discord_post`, channels
-  `#takeovers #review #ops #digest`) — NOT the `recon_discord_bot.sh` remote-control bot (that bot has
-  been dead since 2026-06-07; it only lets the operator send commands to the pipeline, so its death does
-  not affect alerts).
+- **Notifications:** one Discord webhook channel (`state/discord/findings`, 2026-12-02). Only
+  `engine/notify_finding.py` posts to it, once per finding judged real. Every other `discord_hook` name
+  resolves empty. The remote-control Discord bot was removed.
 - **Self-audit:** `recon-audit` (dry) → `docs/audit_<date>.md` + `state/selfaudit_latest.json`.
 
 ---
@@ -135,9 +134,8 @@ Multi-hour → daily: `nday`(2h) · `ssrf-oob`(2h) · `domxss-confirm`(2h) · `k
 `scope-watch`(90m) · `scope-db`/`cve-nvd`/`targets`/`research-vulns`/`v3-digest`(daily) ·
 `research-{tooling,kb,detect}`/`nuclei-update`(weekly).
 
-3 non-supervise long-lived loops: `takeover-watch` (5-min retry; PID `state/takeover_hunter.pid`) ·
-`discord-bot` (60s; **currently dead — poll HTTP=000000 since 06-07**) · `blindxss-collector` (persistent
-interactsh, not vpn-gated).
+1 non-supervise long-lived loop: `blindxss-collector` (persistent interactsh, not vpn-gated).
+(`takeover-watch` was removed 2026-09-13 and the Discord bot 2026-12-02.)
 
 **Offensive engine vs curator:** `ai-hunter` (`recon_ai_hunter.sh cycle`) is the finding engine — Opus
 reasons over one in-scope+pays target's jsintel endpoint surface → ranked BAC/IDOR/SSRF hypotheses →

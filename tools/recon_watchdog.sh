@@ -100,16 +100,6 @@ else
   log "disk OK (${avail_gb}GB free)"
 fi
 
-# ── 7. Discord bot check ──────────────────────────────────────────────────
-bot_pid_file="$STATE_DIR/discord_bot.pid"
-if [[ -s "$bot_pid_file" ]] && kill -0 "$(cat "$bot_pid_file" 2>/dev/null)" 2>/dev/null; then
-  log "discord-bot OK (pid=$(cat "$bot_pid_file"))"
-else
-  # Bot is supervised by the daemon — if daemon is up it will restart it.
-  [[ "$daemon_running" -eq 1 ]] && log "discord-bot not running (daemon will restart it)" \
-                                || log "discord-bot down (daemon is also down)"
-fi
-
 # ── 8. 2IC routine liveness — the EXTERNAL watchdog the routine can't be ──────
 # The 2IC scheduled agent (cron 0 0-18 * * *) is the ONLY producer of reporter-gated
 # `real` rows (reporter.py gates state='confirmed' AND ai_verdict='real'). Its own

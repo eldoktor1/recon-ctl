@@ -261,7 +261,7 @@ cmd_stop() {
   # 2) ALWAYS kill the daemon tree (master + orphaned supervise loops) + every
   #    module loop + the discord bot. d0k-owned, so plain pkill works here.
   local DAEMON_PAT='recon_daemon\.sh'
-  local LOOP_PAT='recon_(validate|discovery|hot_seed|scope_watch|takeover_hunter|discord_bot|scope_db|cve_intel|vuln_feed|nuclei|true_fresh|fresh_modules|cloudrecon|dast|params|vpnguard|brain|ai_analyze|ai_vision|ai_hunter|jsintel|nday|ghleaks|briefing|evidence_gate|xss_confirm|param_confirm|portscan|bypass|restale|digest|screenshot|blindxss|permute|kr|uncover)\.sh'
+  local LOOP_PAT='recon_(validate|discovery|hot_seed|scope_watch|takeover_hunter|scope_db|cve_intel|vuln_feed|nuclei|true_fresh|fresh_modules|cloudrecon|dast|params|vpnguard|brain|ai_analyze|ai_vision|ai_hunter|jsintel|nday|ghleaks|briefing|evidence_gate|xss_confirm|param_confirm|portscan|bypass|restale|digest|screenshot|blindxss|permute|kr|uncover)\.sh'
   pkill -TERM -f "$DAEMON_PAT" 2>/dev/null || true
   pkill -TERM -f "$LOOP_PAT"   2>/dev/null || true
   pkill -TERM -f 'triage\.sh'  2>/dev/null || true
@@ -677,8 +677,7 @@ cmd_health() {
     "cloudrecon:recon_cloudrecon.sh" \
     "dast:recon_dast.sh" \
     "params:recon_params.sh" \
-    "blindxss-collector:recon_blindxss.sh collector" \
-    "discord-bot:recon_discord_bot.sh"; do
+    "blindxss-collector:recon_blindxss.sh collector"; do
     name="${item%%:*}"
     pattern="${item#*:}"
     count="$(ps -eo pid=,ppid=,user=,args= 2>/dev/null \
