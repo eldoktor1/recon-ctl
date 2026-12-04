@@ -205,12 +205,12 @@ function RailRow({ w, active, onClick }: { w: WorkspaceSummary; active: boolean;
 }
 
 // --- Workspace view: header + sub-tabs ---------------------------------------
-type Tab = "guided" | "overview" | "wstg" | "stride" | "copilot" | "notes";
+type Tab = "walk" | "guided" | "overview" | "wstg" | "stride" | "copilot" | "notes";
 
 function WorkspaceView({ ws, onChanged, onTask, onDeleted }:
   { ws: WorkspaceDetail; onChanged: () => void; onTask: (tid: number) => void;
     onDeleted?: () => void }) {
-  const [tab, setTab] = useState<Tab>("guided");
+  const [tab, setTab] = useState<Tab>("walk");
   const toast = useToast();
   const done = ws.wstg.filter((w) => w.status === "done").length;
   const total = ws.wstg.length;
@@ -265,6 +265,9 @@ function WorkspaceView({ ws, onChanged, onTask, onDeleted }:
     // STRIDE sits BEFORE WSTG: the pipeline has already done the enumeration those first WSTG
     // categories would cover (hosts/tech/endpoints/params are in ES before a program is opened),
     // so the threat model can be evidence-grounded immediately — and it is what aims the walk.
+    // Walk view first (operator 2026-12-02): the same clean board the published walk artifact
+    // shows, rendered live from this workspace by tools/walk_report.py.
+    { id: "walk", label: "Walk view" },
     { id: "guided", label: "◎ Guided" }, { id: "overview", label: "Overview" },
     { id: "stride", label: `STRIDE · ${strideN}` },
     { id: "wstg", label: `WSTG · ${done}/${total}` },
@@ -328,6 +331,7 @@ function WorkspaceView({ ws, onChanged, onTask, onDeleted }:
         ))}
       </div>
 
+      {tab === "walk" && <WalkTab wsKey={ws.key} />}
       {tab === "guided" && <GuidedTab ws={ws} onChanged={onChanged} onTask={onTask} />}
       {tab === "overview" && (
         <div className="min-h-0 flex-1 space-y-3 overflow-auto pb-4">
@@ -350,6 +354,25 @@ function WorkspaceView({ ws, onChanged, onTask, onDeleted }:
       )}
       {tab === "stride" && <StrideTab ws={ws} onChanged={onChanged} onGoToStep={goToStep} />}
       {tab === "notes" && <NotesTab ws={ws} onChanged={onChanged} />}
+    </div>
+  );
+}
+
+// The walk board in a sandboxed iframe: its own CSS and its expand/collapse/tab script stay
+// isolated from the app, and srcdoc carries the HTML because an iframe src cannot send the
+// token header every /api call needs. Refetched each time the tab opens, so it is never stale.
+function WalkTab({ wsKey }: { wsKey: string }) {
+  const { data, loading, refetch } = useFetch<{ html: string }>(`/api/workspaces/${encodeURIComponent(wsKey)}/walk`, [wsKey]);
+  useEffect(() => { refetch(); }, [refetch]);
+  if (loading && !data) return <Spinner />;
+  if (!data?.html) return <Empty>no walk recorded for this program yet</Empty>;
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="mb-1.5 flex justify-end">
+        <button onClick={() => refetch()} className="text-[10px] text-[var(--color-ink-faint)] hover:text-[var(--color-accent)]">refresh</button>
+      </div>
+      <iframe title="walk view" sandbox="allow-scripts allow-popups" srcDoc={data.html}
+        className="min-h-[70vh] w-full flex-1 rounded-lg border border-[var(--color-border)] bg-[#06090A]" />
     </div>
   );
 }

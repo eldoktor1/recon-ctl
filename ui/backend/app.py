@@ -623,6 +623,42 @@ async def api_wstg_reference():
     return {"wstg": workspace.wstg_reference(), "stride": workspace.STRIDE_GUIDE}
 
 
+_WALK_REPORT = None
+
+
+def _walk_report():
+    """tools/walk_report.py, loaded once. It renders the program-walk board the artifact shows."""
+    global _WALK_REPORT
+    if _WALK_REPORT is None:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "walk_report", str(config.REPO_DIR / "tools" / "walk_report.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)  # type: ignore[union-attr]
+        _WALK_REPORT = mod
+    return _WALK_REPORT
+
+
+@app.get("/api/workspaces/{key}/walk")
+async def api_workspace_walk(key: str):
+    """The clean walk view (operator 2026-12-02: "each program page to have what the artifact
+    has"): the same board tools/walk_report.py renders for the published artifact, generated live
+    from this workspace. Returned as JSON because every /api call carries the token header, which
+    an iframe src cannot send; the page puts it in a sandboxed iframe's srcdoc."""
+    ws = workspace.load(key)
+    if not ws:
+        raise HTTPException(404, "workspace not found")
+    try:
+        accounts = workspace.get_accounts(key)
+    except Exception:
+        accounts = []
+    body = await asyncio.to_thread(_walk_report().render, ws, accounts)
+    page = ("<!doctype html><html><head><meta charset=utf-8>"
+            "<meta name=viewport content=\"width=device-width,initial-scale=1\"></head><body>"
+            f"{body}</body></html>")
+    return {"key": key, "html": page}
+
+
 @app.get("/api/workspaces/{key}")
 async def api_workspace(key: str):
     """Full workspace + LIVE joins: in-scope+paying ES hosts and findings.db rows.
