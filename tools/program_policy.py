@@ -24,7 +24,7 @@ hacker API (policy text; token in ~/.recon_h1_api as "user:token"). Bugcrowd and
 no machine-readable policy in our feed, so they get the cautious default (low mode, a generic tag)
 until their rules are read. Only PAYING programs are fetched: nothing else gets traffic.
 
-Usage: program_policy.py [--only ywh|h1] [--max N]
+Usage: program_policy.py [--only ywh|h1|it|bc] [--max N]
 """
 from __future__ import annotations
 
@@ -51,6 +51,9 @@ SCANNER_BAN = re.compile(
     r"\s+(?:of\s+)?(?:any\s+)?(?:automated|automatic|security|vulnerability)\s+(?:scanners?|scanning|tools?)"
     r"|automated\s+(?:scanning|scanners?|tools?)\s+(?:is|are)\s+(?:strictly\s+)?(?:not allowed|prohibited|forbidden|not permitted)"
     r"|\bno\s+automated\s+(?:scanning|scanners?|tools?)")
+PORTSCAN_BAN = re.compile(
+    r"(?i)(?:do not|don't|never|must not|not allowed to|no)\s+(?:perform\s+|run\s+|use\s+)?(?:any\s+)?port[- ]?scan"
+    r"|port[- ]?scan(?:s|ning)?\s+(?:is|are)\s+(?:strictly\s+)?(?:not allowed|prohibited|forbidden|not permitted|out of scope)")
 UA_NEAR = re.compile(r"(?i)user[- ]?agent")
 UA_MUST = re.compile(r"(?i)(?:must|mandatory|required|requirement|please use|make sure|append|include|set)")
 HEADER_LINE = re.compile(r"(?i)\b(X-[A-Za-z0-9-]{3,40})\s*:\s*([^\s<>\"'`]{0,40}(?:<[^>]{1,40}>|\[[^\]]{1,40}\]|\{[^}]{1,40}\})?)")
@@ -58,6 +61,89 @@ HEADER_LINE = re.compile(r"(?i)\b(X-[A-Za-z0-9-]{3,40})\s*:\s*([^\s<>\"'`]{0,40}
 
 def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _plain(text: str) -> str:
+    """Policy HTML/markdown to one line of plain text. Tags split 'scanners <b>is</b>', and
+    markdown emphasis hid 'do *not* use automatic scanners' from the ban check (CM.com)."""
+    import html as _html
+    t = _html.unescape(re.sub(r"<[^>]+>", " ", text or ""))
+    t = re.sub(r"(?<!\w)[*_]{1,3}|[*_]{1,3}(?!\w)", "", t)
+    return re.sub(r"\s+", " ", t).strip()
+
+
+RATE = re.compile(r"(?i)(\d+(?:\.\d+)?)\s*(?:http\s+)?(?:requests?|reqs?|req)\s*(?:/|per|a|an|each)\s*"
+                  r"(second|sec|s|minute|min|m)\b")
+
+
+def _rate_from_text(text: str) -> float | None:
+    """The tightest request rate a policy states in prose ('under 45 requests per minute',
+    'max. 5 requests /sec'), as requests per second."""
+    rates = []
+    for m in RATE.finditer(text or ""):
+        n = float(m.group(1))
+        if n <= 0:
+            continue
+        rates.append(n if m.group(2).lower().startswith("s") else n / 60.0)
+    return min(rates) if rates else None
+
+
+def _get_text(url: str) -> str | None:
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": FETCH_UA, "Accept": "text/html"})
+        with urllib.request.urlopen(req, timeout=25) as r:
+            return r.read().decode("utf-8", "replace")
+    except (urllib.error.URLError, TimeoutError, OSError):
+        return None
+
+
+UA_QUOTED = re.compile(r"[\"'`“”‘’]([^\"'`“”‘’]{3,80})[\"'`“”‘’]")
+
+
+def _ua_from_text(text: str, platform: str) -> str | None:
+    """A User-Agent token the program's written rules ask for, with placeholders filled.
+    Looks only near a 'User-Agent' mention, and only at a quoted token that looks like a
+    researcher tag (it names a platform, 'bug', or carries a username placeholder)."""
+    for m in UA_NEAR.finditer(text):
+        window = text[max(0, m.start() - 200): m.end() + 200]
+        for q in UA_QUOTED.finditer(window):
+            tok = q.group(1).strip()
+            if re.search(r"(?i)user[- ]?agent:?\s*$", tok):
+                continue
+            if PLACEHOLDER.search(tok) or re.search(r"(?i)intigriti|bugcrowd|hackerone|yeswehack|ywh|bug.?bounty", tok):
+                tok = re.sub(r"(?i)^user[- ]?agent\s*:\s*", "", tok)
+                return _fill(tok, platform)
+    return None
+
+
+def _ua_field(raw: str, platform: str) -> str | None:
+    """Normalize a platform's structured User-Agent field. Values seen on Intigriti:
+    'Mozilla/5.0 Intigriti-Researcher/<username>', 'Intigriti - <username> - <user agent>',
+    'Add "Intigriti-<Username>" to your User Agent', '*intigriti*'."""
+    raw = (raw or "").strip()
+    if not raw:
+        return None
+    q = UA_QUOTED.search(raw)
+    tok = q.group(1) if q else raw
+    tok = re.sub(r"(?i)mozilla/5\.0\s*|<\s*user[- ]?agent\s*>|\{\s*user[- ]?agent\s*\}", " ", tok)
+    tok = tok.replace("*", "").strip(" -")
+    tok = _fill(re.sub(r"\s+", " ", tok), platform).strip()
+    if not tok or tok.lower() == platform.lower():
+        return f"{platform}-{NICK.get(platform, 'eldoktor1')}"
+    return tok
+
+
+def _header_field(raw: str, platform: str) -> dict[str, str]:
+    """'X-Intigriti-Username: {Username}' -> {name: nick}; a fixed value is kept as given."""
+    out: dict[str, str] = {}
+    for part in re.split(r"[\n;,]+", raw or ""):
+        name, sep, value = part.partition(":")
+        name = name.strip()
+        if not sep or not re.match(r"^[A-Za-z0-9-]{2,60}$", name):
+            continue
+        value = value.strip()
+        out[name] = _fill(value, platform) if value else NICK.get(platform, "eldoktor1")
+    return out
 
 
 def _get(url: str, auth: str | None = None) -> dict | None:
@@ -129,7 +215,7 @@ def _default(platform: str, handle: str, name: str) -> dict:
     headers = {"hackerone": {"X-HackerOne-Research": nick},
                "intigriti": {"X-Intigriti-Username": nick}}.get(platform, {})
     return {"platform": platform, "handle": handle, "name": name, "ua_append": tag, "headers": headers,
-            "mode": "low", "rps": RPS["low"], "scanner_ban": None, "ua_required": None,
+            "mode": "low", "rps": RPS["low"], "scanner_ban": None, "portscan_ban": None, "ua_required": None,
             "source": "default", "review": [], "checked_at": _now()}
 
 
@@ -141,12 +227,16 @@ def ywh(p: dict) -> dict:
     text = re.sub(r"\s+", " ", " ".join(str(j.get(k) or "") for k in ("rules", "account_access")))
     field = (j.get("user_agent") or "").strip()
     ban = bool(SCANNER_BAN.search(text))
-    pol.update(source="ywh-api", scanner_ban=ban, ua_required=bool(field) or _ua_required(text),
+    pol.update(source="ywh-api", scanner_ban=ban, portscan_ban=bool(PORTSCAN_BAN.search(_plain(text))), ua_required=bool(field) or _ua_required(text),
                mode="low" if ban else "full", review=_review_lines(text))
     if field:
         pol["ua_append"] = _fill(field, "yeswehack")
+    elif (ua := _ua_from_text(_plain(text), "yeswehack")):
+        pol["ua_append"] = ua
     pol["headers"].update(_id_headers(pol["review"], "yeswehack"))
     pol["rps"] = RPS[pol["mode"]]
+    if (r := _rate_from_text(_plain(text))):
+        pol["rps"] = min(pol["rps"], r)
     return pol
 
 
@@ -158,10 +248,88 @@ def h1(p: dict, auth: str) -> dict:
     if not text:
         return pol
     ban = bool(SCANNER_BAN.search(text))
-    pol.update(source="h1-api", scanner_ban=ban, ua_required=_ua_required(text),
+    pol.update(source="h1-api", scanner_ban=ban, portscan_ban=bool(PORTSCAN_BAN.search(_plain(text))), ua_required=_ua_required(text),
                mode="low" if ban else "full", review=_review_lines(text))
     pol["headers"].update(_id_headers(pol["review"], "hackerone"))
+    if (ua := _ua_from_text(_plain(text), "hackerone")):
+        pol["ua_append"] = ua
     pol["rps"] = RPS[pol["mode"]]
+    if (r := _rate_from_text(_plain(text))):
+        pol["rps"] = min(pol["rps"], r)
+    return pol
+
+
+_IT_RAW: dict | None = None
+
+
+def intigriti(p: dict) -> dict:
+    """Intigriti's public program API carries the newest rules version with machine-readable
+    testingRequirements: automatedTooling (allowed requests per second; Dropbox's 5 is described
+    in its rules as "max. 5 requests /sec"), userAgent and requestHeader."""
+    global _IT_RAW
+    pol = _default("intigriti", p["handle"], p.get("name") or p["handle"])
+    if _IT_RAW is None:
+        try:
+            _IT_RAW = {r["handle"]: r for r in json.load(open(BASE / "scope" / "raw" / "intigriti.json"))}
+        except (OSError, ValueError, KeyError):
+            _IT_RAW = {}
+    comp = (_IT_RAW.get(p["handle"]) or {}).get("company_handle")
+    if not comp or not re.match(r"^[\w.-]+$", comp + p["handle"]):
+        return pol
+    j = _get(f"https://app.intigriti.com/api/core/public/programs/{comp}/{p['handle']}")
+    if not j:
+        return pol
+    roe = max(j.get("rulesOfEngagements") or [{}], key=lambda x: x.get("createdAt") or 0)
+    content = (roe.get("content") or {}).get("content") or {}
+    tr = content.get("testingRequirements") or {}
+    text = _plain(content.get("description") or "")
+    ban = bool(SCANNER_BAN.search(text))
+    ua = _ua_field(tr.get("userAgent") or "", "intigriti") or _ua_from_text(text, "intigriti")
+    headers = _header_field(tr.get("requestHeader") or "", "intigriti")
+    try:
+        allowed = float(tr.get("automatedTooling") or 0)
+    except (TypeError, ValueError):
+        allowed = 0.0
+    mode = "low" if ban else "full"
+    rps = RPS["low"] if ban else (min(allowed, RPS["full"]) if allowed > 0 else RPS["full"])
+    pol.update(source="intigriti-api", scanner_ban=ban, portscan_ban=bool(PORTSCAN_BAN.search(_plain(text))), ua_required=bool(tr.get("userAgent")) or _ua_required(text),
+               mode=mode, rps=rps, review=_review_lines(text))
+    if ua:
+        pol["ua_append"] = ua
+    pol["headers"] = headers or _id_headers(pol["review"], "intigriti") or pol["headers"]
+    if (r := _rate_from_text(text)):
+        pol["rps"] = min(pol["rps"], r)
+    return pol
+
+
+BC_BRIEF = re.compile(r'getBriefVersionDocument&quot;:&quot;(/engagements/[\w.-]+/changelog/[0-9a-f-]{36})&quot;')
+
+
+def bugcrowd(p: dict) -> dict:
+    """Bugcrowd: the engagement page names the current brief version; that document is JSON."""
+    pol = _default("bugcrowd", p["handle"], p.get("name") or p["handle"])
+    m = re.search(r"bugcrowd\.com/engagements/([\w.-]+)", p.get("url") or "")
+    if not m:
+        return pol
+    page = _get_text(f"https://bugcrowd.com/engagements/{m.group(1)}")
+    b = BC_BRIEF.search(page or "")
+    if not b:
+        return pol
+    j = _get(f"https://bugcrowd.com{b.group(1)}.json")
+    brief = ((j or {}).get("data") or {}).get("brief") or {}
+    text = _plain(" ".join(str(brief.get(k) or "") for k in ("description", "targetsOverview", "additionalInformation")))
+    if not text:
+        return pol
+    ban = bool(SCANNER_BAN.search(text))
+    pol.update(source="bugcrowd-brief", scanner_ban=ban, portscan_ban=bool(PORTSCAN_BAN.search(_plain(text))), ua_required=_ua_required(text),
+               mode="low" if ban else "full", review=_review_lines(text))
+    ua = _ua_from_text(text, "bugcrowd")
+    if ua:
+        pol["ua_append"] = ua
+    pol["headers"].update(_id_headers(pol["review"], "bugcrowd"))
+    pol["rps"] = RPS[pol["mode"]]
+    if (r := _rate_from_text(_plain(text))):
+        pol["rps"] = min(pol["rps"], r)
     return pol
 
 
@@ -187,6 +355,10 @@ def main(argv: list[str]) -> int:
             out[key] = ywh(p); done += 1; time.sleep(0.4)
         elif plat == "hackerone" and only in (None, "h1") and auth and done < cap:
             out[key] = h1(p, auth); done += 1; time.sleep(0.4)
+        elif plat == "intigriti" and only in (None, "it") and done < cap:
+            out[key] = intigriti(p); done += 1; time.sleep(0.4)
+        elif plat == "bugcrowd" and only in (None, "bc") and done < cap:
+            out[key] = bugcrowd(p); done += 1; time.sleep(0.8)
         elif key not in out:
             out[key] = _default(plat, handle, p.get("name") or handle)
     OUT.parent.mkdir(parents=True, exist_ok=True)

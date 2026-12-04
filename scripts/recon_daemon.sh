@@ -816,6 +816,10 @@ run_portproto() { v21_killed portproto && return 0
   # within one cycle instead of waiting for the next 6h feed rebuild. Queue drains as it is read.
   list="$( { [[ -s "$q" ]] && cat "$q"; [[ -s "$f" ]] && cat "$f"; } 2>/dev/null \
            | awk 'NF && !s[$0]++' | head -60 | tr '\n' ' ')"
+  # Protocol probes on open ports are raw TCP: only hosts whose program's rules allow it.
+  list="$(tr ' ' '
+' <<<"$list" | python3 "$SCRIPT_DIR/../tools/policy_filter.py" portscan 2>>"$LOG_FILE" | tr '
+' ' ')"
   [[ -n "${list// /}" ]] || return 0
   : > "$q" 2>/dev/null || true
   run_scanner python3 "$PORTPROTO_SCRIPT" $list || true; }

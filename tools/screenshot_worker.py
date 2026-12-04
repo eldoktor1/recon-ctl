@@ -185,6 +185,12 @@ def _launch_browser(p, headed: bool, channel):
     kw = {"headless": not headed, "args": args}
     if channel:
         kw["channel"] = channel
+    # Chromium ignores HTTP(S)_PROXY, so the egress policy proxy (each program's required tag,
+    # paced to its rules) is passed explicitly. The context already ignores TLS errors, which
+    # covers the proxy's certificate.
+    proxy = os.environ.get("EGRESS_POLICY_PROXY") or os.environ.get("HTTPS_PROXY")
+    if proxy:
+        kw["proxy"] = {"server": proxy, "bypass": "localhost,127.0.0.1"}
     return p.chromium.launch(**kw)
 
 

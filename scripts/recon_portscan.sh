@@ -264,6 +264,10 @@ log "Eligible targets (score≥${PORTSCAN_MIN_SCORE} / P1+, no CDN, not scanned 
 # Build host list
 host_list="$SCAN_DIR/hosts_$(date -u +%Y%m%dT%H%M%SZ).txt"
 printf '%s' "$resp" | jq -r '.hits.hits[]._source.host' > "$host_list"
+# Port scans are raw TCP, so the egress proxy cannot tag or pace them, and many programs forbid
+# them. Keep only hosts whose program allows automation and does not ban port scanning
+# (tools/policy_filter.py; closed by default).
+python3 "$SCRIPT_DIR/../tools/policy_filter.py" portscan < "$host_list" > "$host_list.ok" \n  && mv "$host_list.ok" "$host_list" || : > "$host_list"
 nhosts="$(wc -l < "$host_list" | tr -d ' ')"
 log "Scanning $nhosts hosts for ${#PORTS_CRITICAL[@]} critical + ${#PORTS_ADMIN[@]} admin + ${#PORTS_ALT_HTTP[@]} alt-http ports"
 
