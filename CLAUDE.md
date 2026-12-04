@@ -406,52 +406,36 @@ triage_score). And we **measure** it: `state.py ai-accuracy` / `recon-ai accurac
 human-decided precision of `real` verdicts (accepted vs dismissed) — the only ground truth.
 Never pass `--bare` (forces API-key auth, bypasses the Max OAuth login).
 
-## Notification policy — THREE CHANNELS, ALL ACTION-ONLY (operator 2026-09-13)
-The operator DELETED #digest ("digest is now just a noise factory") after 421 2IC rounds of cards
-produced zero confirmed findings. Discord now carries exactly three channels, and the test for every
-one of them is: **would you act on this within the hour?** If not, it is a file, not a notification.
-- **#review** — a CONFIRMED find, any severity. The 2IC posts the moment a chain recovers impact
-  (creds, data, a primitive), not batched at end of round. Also the reporter's ready-to-submit items.
-  Never the big card; that channel stays clean enough that a message in it always means "look now".
-- **#takeovers** — a claimability-confirmed takeover (NXDOMAIN / NoSuchBucket / unclaimed
-  fingerprint). Separate because it is time-critical: first to claim wins.
-- **#ops** — action-only machine state: egress/`vpn_down` transitions, burn (cooldowns, circuit
-  breaker), daemon halt, killswitch, self-audit HIGHs. No health spam, no hourly heartbeat.
-Everything non-urgent is a FILE the operator pulls when they choose: the recon-ui "Tonight" worklist
-(parsed from `briefings/tonight_<date>.md`), `briefings/*_candidates_*.md`, `docs/research/`.
-Dead code removed the same day: the briefing's Discord card block, `recon_research.sh`'s digest
-fallback, and the `state/discord/digest` webhook (moved to `state/discord/retired/`).
-`recon_digest.sh` was already unwired from the daemon.
+## Notification policy: ONE channel, findings judged real (operator 2026-12-02)
+A new Discord server with one channel and one webhook (`state/discord/findings`), for "absolutely
+what I need to see, a confirmed finding or vuln". The only poster is `engine/notify_finding.py`: a
+finding posts once, when Claude's verdict is `real` and it is still live. `discord_hook` in
+`recon_net.sh` resolves no other name, so raw lane hits, machine-state alerts and digests are
+silent without touching each call site. The old #review/#ops/#takeovers/#digest webhooks are in
+`state/discord/retired/`; the remote-control Discord bot was deleted. Machine state (VPN, burn,
+halts) lives in recon-ui and the logs. The recon-ui worklist shows the same thing as the channel:
+minted findings behind the FP gate (`ui/backend/worklist.py`), never briefing prose.
 
-## Legacy notification note (pre-2026-09-13, kept for context)
-Real-time pings are **CONFIRMED only** — a Claude-`real` finding (`#review`) or a confirmed
-takeover (`#takeovers`). `fp`/`needs-human` and speculative IDOR/n-day LEADS never interrupt.
-Everything speculative is filtered (`tools/brief_filter.py`: product-class-dup + shared-tenant
-safety), ranked, and batched into ONE nightly **#digest** card (`recon_briefing.sh`, 6:30pm:
-BAC/IDOR to test + n-day CVE candidates + ready-to-submit + needs-human + verified vuln-leads;
-absorbs the old 5:30 lead-digest). `#ops` = action-only (VPN / burn / halt / killswitch).
-On demand, **`recon-verify list|<#>|<host>`** runs the full Claude verify (multimodal + safe
-probes) on any digest lead so the operator can deep-check before spending an evening on it.
-
-**THE NIGHTLY CARD IS UNAUTH-ONLY, AND IT TELLS THE TRUTH ABOUT ITS INPUTS (operator 2026-09-13).**
-Two failures, both measured: (1) the card re-served the SAME leads nightly — on 2026-09-13 it was
-7 hosts, all 7 repeats of the night before, zero new, because a `to-test` lead re-renders every
-night for the whole 30-day freshness window until a human works it or a note kills it; (2) it kept
-printing that backlog while every scanner had been paused for days (`state/vpn_down` left set after
-a manual hunt), so a dead pipeline still produced a card that LOOKED like a working routine. Fixes,
-both in `recon_briefing.sh`: a **surfaced ledger** (`tools/brief_surfaced.py`, wired into
-`render_gate` so every stream inherits it) stamps each lead with how many nights it has been shown,
-labels NEW vs REPEAT, resets the count when the lead's SUBSTANCE changes (score/severity/route-count
-— the transition-gate idea applied to rendering), and after `PARK_AFTER` (5) nights collapses it
-into a counted `parked` line instead of reprinting it; nothing is deleted, and it FAILS OPEN because
-an empty card is a worse failure than one stale line. And a **`## 📡 Pipeline state`** block is now
-the first thing on the card: vpn_down status, fresh-CT count, alive_hosts staleness, and
-`N new · N repeat · N parked`, with an explicit "nothing new since the last card" warning.
-**Authed/BAC-IDOR and GraphQL-arg leads are DEMOTED off the card to one pointer line each** — they
-need two owned accounts and hours on one program, which is the `/program` walk, not a weeknight.
-The worklists are still built and ranked (`idor_candidates_*.md`, `graphql_candidates_*.md`).
-Nightly = what can be proven with NO accounts: confirm-fired submits, chain-to-impact recoveries
-(creds/data/primitive), version-confirmed n-days, executed XSS/SQLi, bucket exposure, fresh surface.
+## Active mode: every target request carries its program's rules (2026-12-02)
+The pipeline runs fully active, and every request to an in-scope asset goes through the **egress
+policy proxy**: mitmproxy + `tools/egress_policy_proxy.py` on 127.0.0.1:8890, started by the
+daemon before any lane. It maps host -> program, appends that program's required User-Agent tag
+(never replaces the UA), adds its identification headers, and paces each host to its allowed
+rate. Out-of-scope hosts and our own APIs (Claude, platforms, GitHub) are tunnelled untouched; a
+failed scope lookup is refused, never sent untagged. `run_scanner` refuses to launch while the
+proxy is down, and the daemon exports the proxy env to the lanes it starts directly.
+- Rules come from `tools/program_policy.py` -> `state/program_policy.json`, refreshed daily from
+  the YesWeHack and HackerOne APIs, Intigriti's public program API (machine-readable tag, header
+  and requests/second) and Bugcrowd brief documents. Mode `full` (8 req/s) where rules allow
+  automation, `low` (1 req/s) where they ban scanners or high traffic; a rate stated in the rules
+  ("45 requests per minute") caps it further.
+- Raw-TCP lanes (portscan, portproto) cannot be proxied: `tools/policy_filter.py portscan` keeps
+  only hosts whose program allows automation and does not ban port scans (closed by default).
+- `state/lane_allow`, when present, is the list of daemon loops that run; anything not named
+  idles (re-read live). A new lane must be added there or it never runs.
+- Fresh CVEs: `recon_ndayrace.py` races new nuclei templates hourly; `tools/cve_research.py`
+  researches fresh critical/high/KEV CVEs that have no template yet and match our hosts, builds a
+  safety-gated template and races it; `engine/verify_findings.py` re-fires and judges every mint.
 
 ## Documented false-positive patterns (never score as CONFIRMED)
 - **KEV tech-class match without a confirmed in-range version** (Spring actuator,
