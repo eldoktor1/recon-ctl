@@ -740,7 +740,7 @@ cmd_confirm() {
   [[ -n "$host" ]] && host_clause=",{\"term\":{\"host\":\"$host\"}}"
   local resp
   resp="$(es -H 'Content-Type: application/json' -X POST "$ES_URL/$PARAMS_INDEX/_search" -d "{
-    \"size\": $(( n * 6 )),
+    \"size\": $(( n * 60 )),
     \"_source\": [\"url\",\"host\",\"program\",\"payout_tier\",\"true_fresh\"],
     \"query\": {\"bool\": {\"filter\": [{\"term\": {\"vuln_classes\": \"$cls\"}}$host_clause],
                           \"must_not\": [{\"term\": {\"payout_tier\": \"none\"}},{\"term\":{\"live_status\":\"dead\"}}]}},
@@ -772,7 +772,51 @@ for line in open(sys.argv[1]):
     if key in seen: continue
     seen.add(key); sys.stdout.write(line)
 PY
+  # TESTED LIST (2026-12-18): the selection is newest-first with no memory, so every run (every
+  # ~5 min) re-fired dalfox at the SAME top surfaces until new URLs were catalogued: a guaranteed
+  # zero (the self-audit's params silent-zero) and repeated traffic at the same hosts. Surfaces
+  # tested within PARAMS_CONFIRM_COOLDOWN_D days are skipped (not for an on-demand <host> run), and
+  # with focus mode on only hosts
+  # of the focused programs are kept (tools/policy_filter.py focus).
+  local tested="$STATE_DIR/params_confirm_tested_${cls}.tsv"
+  python3 - "$WORK/urls.tsv" "$tested" "$([[ -n "$host" ]] && echo 0 || echo "${PARAMS_CONFIRM_COOLDOWN_D:-14}")" > "$WORK/urls.fresh.tsv" <<'PY'
+import sys, time
+from urllib.parse import urlsplit
+src, ledger, days = sys.argv[1], sys.argv[2], float(sys.argv[3])
+cut = time.time() - days * 86400
+recent = set()
+try:
+    for line in open(ledger):
+        ts, _, url = line.rstrip("\n").partition("\t")
+        try:
+            if float(ts) >= cut:
+                recent.add(url)
+        except ValueError:
+            pass
+except OSError:
+    pass
+for line in open(src):
+    url = line.split("\t", 1)[0]
+    if url and url not in recent:
+        sys.stdout.write(line)
+PY
+  if [[ -f "$STATE_DIR/focus_mode" ]]; then
+    cut -f1 "$WORK/urls.fresh.tsv" | python3 -c 'import sys,urllib.parse;[print(urllib.parse.urlsplit(l.strip()).hostname or "") for l in sys.stdin]' \
+      | sort -u | python3 "$SCRIPT_DIR/../tools/policy_filter.py" focus 2>/dev/null > "$WORK/focus_hosts.txt" || : > "$WORK/focus_hosts.txt"
+    python3 - "$WORK/urls.fresh.tsv" "$WORK/focus_hosts.txt" > "$WORK/urls.focus.tsv" <<'PY'
+import sys
+from urllib.parse import urlsplit
+keep = {h.strip().lower() for h in open(sys.argv[2]) if h.strip()}
+for line in open(sys.argv[1]):
+    if (urlsplit(line.split("\t", 1)[0]).hostname or "").lower() in keep:
+        sys.stdout.write(line)
+PY
+    mv "$WORK/urls.focus.tsv" "$WORK/urls.fresh.tsv"
+  fi
+  mv "$WORK/urls.fresh.tsv" "$WORK/urls.tsv"
   head -n "$n" "$WORK/urls.tsv" > "$WORK/urls.head.tsv" && mv "$WORK/urls.head.tsv" "$WORK/urls.tsv"
+  cut -f1 "$WORK/urls.tsv" | awk -v t="$(date +%s)" 'NF{print t"\t"$0}' >> "$tested" 2>/dev/null || true
+  tail -n 50000 "$tested" > "$tested.tmp" 2>/dev/null && mv "$tested.tmp" "$tested" 2>/dev/null || true
   cut -f1 "$WORK/urls.tsv" > "$WORK/urls.txt"
   local url_count; url_count="$(wc -l < "$WORK/urls.tsv" | tr -d ' ')"
   [[ "${url_count:-0}" -gt 0 ]] || { log "confirm($cls): no catalog URLs${host:+ for $host} — run collect first"; exit 0; }

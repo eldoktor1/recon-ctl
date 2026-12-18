@@ -352,18 +352,25 @@ def chk_lane_yield() -> list:
     else:
         out.append(finding("yield.audit", "OK", "ok",
                            f"no silent-zero lanes over {ya.get('window_d')}d window.", remediation_class="none"))
-    # explicit portscan probe (known offender; not a catalog lane in yield_audit)
+    # Portscan does not mint (since 2026-08-22 it hands open critical ports to the portproto lane,
+    # which speaks the protocol and mints on recovered impact), so counting portscan findings
+    # flagged a lane that works as designed (2026-12-18). Its output is hosts scanned and
+    # critical ports handed on, both recorded in ES; silent-zero means it scanned nothing.
     try:
-        cutoff = (_now() - _dt.timedelta(days=14)).strftime("%Y-%m-%dT%H:%M:%SZ")
-        pc = int(_sql(f"SELECT COUNT(*) FROM findings WHERE created_at>='{cutoff}' "
-                      "AND (signal_class LIKE 'portscan%' OR vuln_class LIKE '%port%');") or 0)
         running = os.path.isfile(os.path.join(STATE_DIR, "portscan.lock"))
-        if running and pc == 0:
+        scanned = _es_search_count({"query": {"range": {"portscan_at": {"gte": "now-14d"}}}})
+        handed = _es_search_count({"query": {"bool": {"filter": [
+            {"range": {"portscan_at": {"gte": "now-14d"}}}, {"range": {"portscan_critical": {"gte": 1}}}]}}})
+        if scanned < 0:
+            pass  # ES unreachable: es.* checks report that
+        elif running and scanned == 0:
             out.append(finding("yield.portscan", "MEDIUM", "warn",
-                               "portscan lane is scheduled (portscan.lock present) but produced 0 findings in 14d — silent-zero offender.",
-                               remediation_class="claude-code"))
+                               "portscan lane is scheduled but scanned 0 hosts in 14d (no portscan_at "
+                               "updates in ES) — silent-zero offender.", remediation_class="claude-code"))
         else:
-            out.append(finding("yield.portscan", "OK", "ok", f"portscan produced {pc} finding(s)/14d.", remediation_class="none"))
+            out.append(finding("yield.portscan", "OK", "ok",
+                               f"portscan scanned {scanned} host(s)/14d, handed {max(handed, 0)} with "
+                               "critical ports to portproto.", remediation_class="none"))
     except Exception:
         pass
     return out
