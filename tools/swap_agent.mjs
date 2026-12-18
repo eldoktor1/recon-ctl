@@ -16,7 +16,7 @@
 //      page of that context. Stops and reports on CAPTCHA or 2FA; never tries to get past them.
 // GET and HEAD only, enforced again here. Nothing is logged except event names and counts.
 
-import { readFileSync } from "node:fs";
+import { readFileSync, appendFileSync } from "node:fs";
 
 const UI = process.env.SWAP_UI || "http://localhost:8787";
 const CDP = process.env.SWAP_CDP || "http://127.0.0.1:9222";
@@ -26,8 +26,12 @@ const SECRET = /^(cookie|authorization|proxy-authorization)$|token|auth|session|
 const FORBIDDEN = /^(host|content-length|cookie|origin|referer|user-agent|connection|accept-encoding|keep-alive|te|trailer|upgrade|proxy-.*|sec-.*|:.*)$/i;
 const TEXTY = /json|xml|text|javascript|html|csv|yaml|graphql|x-www-form/i;
 
+const LOG_FILE = process.argv.includes("--log") ? process.argv[process.argv.indexOf("--log") + 1] : "";
 const token = readFileSync(TOKEN_FILE, "utf8").trim();
-const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
+const log = (...a) => {
+  const line = [new Date().toISOString().slice(0, 19), ...a].join(" ");
+  if (LOG_FILE) { try { appendFileSync(LOG_FILE, line + "\n"); } catch { /* log dir gone */ } } else console.log(line);
+};
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function ui(path, body) {
@@ -77,6 +81,7 @@ const sessions = new Map();   // sessionId -> { targetId, ctx, url, type }
 const pending = new Map();    // sessionId:requestId -> flow under construction
 const auth = new Map();       // ctx -> Map(host -> {header: value})   (memory only)
 let privateCtx = new Set();
+const replaying = new Set();  // "ctx|url" of replays in flight: their traffic is not browsing, never captured
 let outbox = [];
 
 function patternsToRe(pats) {
@@ -151,6 +156,7 @@ function onEvent(msg) {
   if (method === "Network.requestWillBeSent") {
     const r = params.request;
     if (params.redirectResponse) pending.delete(key);
+    if (replaying.has(`${s.ctx}|${r.url}`)) return;
     if (!inScope(r.url) || !["XHR", "Fetch", "Document", "Other"].includes(params.type || "Other")) return;
     rememberAuth(s.ctx, hostOf(r.url), r.headers);
     pending.set(key, {
@@ -225,7 +231,14 @@ async function runReplay(job) {
   const wantedAuth = Object.entries(job.headers || {}).filter(([k, v]) => v === "<redacted>" && !/^cookie$/i.test(k) && !FORBIDDEN.test(k)).map(([k]) => k);
   const missing = wantedAuth.filter((k) => !Object.keys(own).some((o) => o.toLowerCase() === k.toLowerCase()));
   const sid = await pageIn(job.ctx, job.origin || originOf(job.url));
-  const res = await evalIn(sid, FETCH_IN_PAGE, { url: job.url, method: job.method, headers, cap: cfg.body_cap || 262144 });
+  const tag = `${job.ctx}|${job.url}`;
+  replaying.add(tag);
+  let res;
+  try {
+    res = await evalIn(sid, FETCH_IN_PAGE, { url: job.url, method: job.method, headers, cap: cfg.body_cap || 262144 });
+  } finally {
+    setTimeout(() => replaying.delete(tag), 2000);
+  }
   if (missing.length && !res.error) res.note = `B never sent ${missing.join(", ")} for ${host}: browse as B on this app first`;
   return { id: job.id, ...res };
 }

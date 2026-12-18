@@ -741,6 +741,8 @@ async def api_swap_action(key: str, action: str, body: dict = Depends(safety.req
     try:
         if action == "capture":
             return swap.set_capture(key, bool(body.get("on")))
+        if action == "autoswap":
+            return swap.set_autoswap(key, bool(body.get("on")))
         if action == "role":
             return swap.set_role(key, str(body.get("ctx") or ""), str(body.get("role") or ""))
         if action == "accounts":

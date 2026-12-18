@@ -23,10 +23,39 @@ param(
   [string]$Proxy = "http://127.0.0.1:8080",
   [switch]$NoProxy,
   # Open straight at a page (e.g. a signup form) instead of restoring the last session.
-  [string]$Url = ""
+  [string]$Url = "",
+  # The A/B swap co-pilot agent (tools/swap_agent.mjs) starts with this browser, hidden, once.
+  # -NoSwapAgent skips it; -AgentOnly starts just the agent and leaves Brave alone.
+  [switch]$NoSwapAgent,
+  [switch]$AgentOnly
 )
 
 $ErrorActionPreference = 'Stop'
+
+# Operator 2026-12-18: "a continuous system that I don't have to babysit". The agent waits for this
+# browser and for recon-ui, reconnects after either restarts, and keeps sessions alive, so starting
+# it here is the only step. One instance only; output goes to a log file, not a window.
+function Start-SwapAgent {
+  if ($NoSwapAgent) { return }
+  $agent = "\\wsl.localhost\kali-linux\home\d0k\recon-ctl\tools\swap_agent.mjs"
+  $node = (Get-Command node -ErrorAction SilentlyContinue).Source
+  if (-not $node -or -not (Test-Path $agent)) {
+    Write-Host "Swap agent not started: node or $agent not found." -ForegroundColor Yellow
+    return
+  }
+  $running = Get-CimInstance Win32_Process -Filter "Name='node.exe'" -ErrorAction SilentlyContinue |
+    Where-Object { $_.CommandLine -match 'swap_agent\.mjs' }
+  if ($running) {
+    Write-Host "Swap agent already running (pid $(@($running)[0].ProcessId))." -ForegroundColor Green
+    return
+  }
+  $log = Join-Path $env:LOCALAPPDATA "recon-swap-agent.log"
+  Start-Process -FilePath $node -ArgumentList @("`"$agent`"", "--log", "`"$log`"") -WindowStyle Hidden
+  Write-Host "Swap agent started (log: $log)." -ForegroundColor Green
+}
+
+if ($AgentOnly) { Start-SwapAgent; exit 0 }
+
 $brave = "$env:LOCALAPPDATA\BraveSoftware\Brave-Browser\Application\brave.exe"
 if (-not (Test-Path $brave)) {
   Write-Host "brave.exe not found at $brave" -ForegroundColor Red
@@ -41,6 +70,7 @@ if (Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyCon
     Start-Process -FilePath $brave -ArgumentList @("--user-data-dir=`"$ProfileDir`"", $Url)
     Write-Host "Opened $Url in the existing debug window." -ForegroundColor Cyan
   }
+  Start-SwapAgent
   exit 0
 }
 
@@ -71,3 +101,5 @@ if (Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyCon
 } else {
   Write-Host "Started, but port $Port not listening yet - give Brave a moment, then check." -ForegroundColor Yellow
 }
+
+Start-SwapAgent

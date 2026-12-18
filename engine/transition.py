@@ -62,6 +62,7 @@ ALWAYS_MINT = {
     "cognito-unauth",   # credentials actually issued
     "wcd-purge",        # cache purge reachable unauthenticated
     "auth-bypass",      # a bypass demonstrably worked
+    "authz-swap",       # account B got account A's object (ui/backend/swap.py writes it directly)
     "xss",              # payload executed in a headless browser
     "sqli",             # injection differential fired
 }

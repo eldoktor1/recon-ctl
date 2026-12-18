@@ -401,7 +401,33 @@ def _queue(job: dict) -> dict:
     return job
 
 
-def queue_swap(key: str, flow_id: str) -> dict:
+def automation_policy(key: str) -> tuple[bool, str]:
+    """Auto-swap (unattended) only where the program's own rules allow automated tools: mode
+    'full' and an explicit scanner_ban False in state/program_policy.json. Unread rules = no."""
+    try:
+        progs = json.loads((config.STATE_DIR / "program_policy.json").read_text()).get("programs", {})
+    except (OSError, ValueError):
+        return False, "program policy unreadable"
+    keys = program_keys(key)
+    for pk, p in progs.items():
+        if (p.get("handle") or "").lower() in keys or pk.split(":", 1)[-1].lower() in keys:
+            if p.get("mode") == "full" and p.get("scanner_ban") is False:
+                return True, f"rules allow automation ({p.get('rps')} req/s)"
+            return False, "this program's rules ban automated tools: swaps stay one click each"
+    return False, "no rules read for this program yet"
+
+
+def set_autoswap(key: str, on: bool) -> dict:
+    ok, why = automation_policy(key)
+    if on and not ok:
+        raise ValueError(why)
+    st = _state(key)
+    st["autoswap"] = bool(on)
+    _save_state(key, st)
+    return st
+
+
+def queue_swap(key: str, flow_id: str, auto: bool = False) -> dict:
     st = _state(key)
     flow = next((f for f in reversed(_load_flows(key)) if f["id"] == flow_id), None)
     if not flow:
@@ -419,7 +445,7 @@ def queue_swap(key: str, flow_id: str) -> dict:
         raise ValueError("agent reports the browser is not on the Mullvad exit")
     return _queue({"type": "swap", "key": key, "ctx": b_ctx, "flow": flow["id"], "group": _group(flow),
                    "method": flow["method"], "url": flow["url"], "headers": flow.get("req_headers") or {},
-                   "origin": flow.get("origin") or ""})
+                   "origin": flow.get("origin") or "", "auto": auto})
 
 
 def queue_login(key: str, role: str, reason: str = "operator") -> dict:
@@ -461,8 +487,10 @@ def summary(key: str) -> dict:
         c["flows"] = sum(1 for f in flows if f.get("ctx") == c["id"])
     sess = (_agent.get("sessions") or {})
     pending = [j for j in _jobs.values() if j["key"] == key and j["state"] != "done"]
+    auto_ok, auto_why = automation_policy(key)
     return {
         "key": key, "capture": st.get("capture", False), "active": active_key() == key,
+        "autoswap": bool(st.get("autoswap")) and auto_ok, "auto_allowed": auto_ok, "auto_why": auto_why,
         "patterns": scope_patterns(key),
         "agent": {"live": _agent_live(), "seen": _agent.get("seen"), "mullvad": _agent.get("mullvad"),
                   "cdp": _agent.get("cdp"), "version": _agent.get("version"),
@@ -495,6 +523,7 @@ def agent_poll(hb: dict) -> list[dict]:
     key = active_key()
     if key and _state(key).get("capture") and hb.get("cdp"):
         _schedule_checks(key)
+        _schedule_auto(key)
     with _lock:
         out = [j for j in _jobs.values() if j["state"] == "queued"]
         for j in out:
@@ -532,6 +561,94 @@ def _schedule_checks(key: str) -> None:
                 "origin": own.get("origin") or ""})
 
 
+AUTO_PER_HOUR = 120
+AUTO_RESWAP_S = 86400
+_auto_times: list[float] = []
+_auto_last = {"t": 0.0}
+
+
+def _schedule_auto(key: str) -> None:
+    """Unattended swaps (operator 2026-12-18: "a continuous system that I don't have to babysit";
+    the CLAUDE.md swap-lane exception). Only with auto-swap switched on for this program, only
+    while its rules allow automation, one swap in flight at a time, at most AUTO_PER_HOUR, each
+    candidate re-swapped at most daily. Same server-side job as a click: A's flow, GET/HEAD, B's
+    context, through Burp."""
+    now = time.time()
+    if now - _auto_last["t"] < 5:
+        return
+    _auto_last["t"] = now
+    st = _state(key)
+    if not st.get("autoswap") or not _ctx_of(st, "B") or _agent.get("mullvad") is False:
+        return
+    if not automation_policy(key)[0]:
+        return  # the rules changed since it was switched on
+    _auto_times[:] = [t for t in _auto_times if now - t < 3600]
+    if len(_auto_times) >= AUTO_PER_HOUR:
+        return
+    if any(j["key"] == key and j["type"] == "swap" and j["state"] != "done" for j in _jobs.values()):
+        return
+    for c in candidates(key):
+        if c["score"] < 3 or (c["shared_ids"] and len(c["shared_ids"]) == len(c["ids"])):
+            continue
+        ls = c["last_swap"]
+        if ls and now - float(ls.get("ts") or 0) < AUTO_RESWAP_S:
+            continue
+        try:
+            queue_swap(key, c["flow"], auto=True)
+        except ValueError:
+            return
+        _auto_times.append(now)
+        return
+
+
+def _mint(key: str, rec: dict, a: dict, b: dict, base: dict | None) -> int | None:
+    """A swap that returned A's data is a CONFIRMED primitive (the two responses are the proof),
+    so it goes straight into findings.db. From there the existing VERIFY panel judges it, Claude
+    authors the report, and a `real` verdict reaches the findings channel. One finding per
+    endpoint: the signal carries the candidate id, because findings dedupe on host+signal+class."""
+    ledger = _dir(key) / "minted.json"
+    try:
+        done = json.loads(ledger.read_text())
+    except (OSError, ValueError):
+        done = {}
+    if rec["group"] in done:
+        return done[rec["group"]]
+    host = (urlsplit(rec["url"]).hostname or "").lower()
+    program = (_scope_cache.get(host) or {}).get("program") or key
+    evidence = {
+        "test": "A/B swap: account A's own request replayed with account B's session (GET)",
+        "url": rec["url"], "method": rec["method"], "object_refs": rec["ids"], "why": rec["why"],
+        "account_a": {"status": a.get("status"), "len": len(a.get("resp_body") or ""),
+                      "body_head": (a.get("resp_body") or "")[:1500]},
+        "account_b_replay": {"status": b.get("status"), "len": len(b.get("body") or ""),
+                             "body_head": (b.get("body") or "")[:1500]},
+        "account_b_own_baseline": ({"len": len(base.get("resp_body") or ""),
+                                    "body_head": (base.get("resp_body") or "")[:800]} if base else None),
+        "session_headers_used": sorted(k for k, v in (a.get("req_headers") or {}).items() if v == "<redacted>"),
+        "accounts": "both owned by the researcher; the id was taken from A's own traffic, never guessed",
+        "unattended": bool(rec.get("auto")), "swap_job": rec["job"],
+        "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    }
+    try:
+        import sys
+        if str(config.REPO_DIR) not in sys.path:
+            sys.path.insert(0, str(config.REPO_DIR))
+        from engine import state as fstate
+        conn = fstate.connect()
+        fstate.init_db(conn)
+        cid = hashlib.sha1(rec["group"].encode()).hexdigest()[:12]
+        strong = any("identity" in w for w in rec["why"])
+        fid = fstate.record_confirmed(conn, host, url=rec["url"], program=program,
+                                      signal_class=f"authz-swap:{cid}", vuln_class="idor",
+                                      score=15, evidence=evidence, confidence=0.9 if strong else 0.8)
+        conn.close()
+    except Exception:  # noqa: BLE001  the swap log still holds the evidence
+        return None
+    done[rec["group"]] = fid
+    ledger.write_text(json.dumps(done, indent=1))
+    return fid
+
+
 def ingest(key: str, flows: list[dict]) -> dict:
     """Keep only flows on hosts the authoritative check puts in scope, paying, and in this
     workspace's program. Body capped; auth header values were redacted by the agent and are
@@ -560,17 +677,18 @@ def ingest(key: str, flows: list[dict]) -> dict:
             "resp_body": str(f.get("resp_body") or "")[:BODY_CAP], "type": str(f.get("type") or "")[:20],
         }
         kept.append(rec)
-        # Learn which context is which account from whose identity the responses carry.
-        if st.get("roles_by") != "operator" and rec["ctx"]:
+        # Learn which context is which account from whose identity the responses carry. Only
+        # fills a role nobody holds yet, on a context with no role: never re-labels. (A swap
+        # that leaks A's data into B's context once flipped B to "A" and stopped the lane.)
+        if st.get("roles_by") != "operator" and rec["ctx"] and not _role(st, rec["ctx"]):
             body = rec["resp_body"].lower()
             hit_a = any(m.lower() in body for m in marks_a)
             hit_b = any(m.lower() in body for m in marks_b)
             if hit_a != hit_b:
                 role = "A" if hit_a else "B"
-                if _role(st, rec["ctx"]) != role:
-                    roles = {c: r for c, r in (st.get("roles") or {}).items() if r != role and c != rec["ctx"]}
-                    roles[rec["ctx"]] = role
-                    st["roles"], st["roles_by"] = roles, "identity"
+                if not _ctx_of(st, role):
+                    st.setdefault("roles", {})[rec["ctx"]] = role
+                    st["roles_by"] = "identity"
                     _save_state(key, st)
     if kept:
         with _lock:
@@ -630,8 +748,10 @@ def agent_result(res: dict) -> dict:
            "method": j["method"], "ids": object_refs(j["url"])[1], "verdict": verdict, "why": why,
            "a": None, "a_status": a.get("status"), "a_size": len(a.get("resp_body") or ""),
            "b_status": b["status"], "b_ct": b["ct"], "b_size": len(b["body"]), "b_body": b["body"],
-           "b_error": b["error"], "baseline": base.get("id") if base else None}
+           "b_error": b["error"], "baseline": base.get("id") if base else None, "auto": bool(j.get("auto"))}
     rec.pop("a")
+    if verdict == "B-got-A-data":
+        rec["finding"] = _mint(key, rec, a, b, base)
     with (_dir(key) / "swaps.jsonl").open("a", encoding="utf-8") as fh:
         fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
     j["verdict"] = verdict

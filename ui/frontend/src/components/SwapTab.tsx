@@ -16,7 +16,7 @@ interface Cand {
   shared_ids: string[]; last_swap: { verdict: string; job: string; ts: number } | null; sibling_of: string | null;
 }
 interface SwapRec {
-  job: string; ts: number; url: string; method: string; verdict: string; why: string[];
+  job: string; ts: number; url: string; method: string; verdict: string; why: string[]; auto?: boolean; finding?: number | null;
   a_status: number; a_size: number; b_status: number; b_size: number; b_body: string; b_error?: string;
   a?: { resp_body: string; status: number; resp_ct: string } | null;
 }
@@ -24,6 +24,7 @@ interface Acct { role: string; label: string; email: string; username: string; u
 interface Ctx { id: string; role: string; private: boolean | null; tabs: string[]; flows: number }
 interface Summary {
   capture: boolean; active: boolean; patterns: string[]; flows: number; roles_by?: string;
+  autoswap: boolean; auto_allowed: boolean; auto_why: string;
   agent: { live: boolean; seen: number | null; mullvad: boolean | null; cdp: boolean | null;
     login: Record<string, { status?: string; detail?: string; session?: string; ts?: number }> };
   contexts: Ctx[]; accounts: Acct[]; sessions: Record<string, string[]>;
@@ -66,6 +67,12 @@ export function SwapTab({ wsKey }: { wsKey: string }) {
             onClick={() => act("capture", { on: !data.capture }, data.capture ? "capture stopped" : "capturing this program")}>
             {data.capture ? "■ stop capture" : "▶ start capture"}
           </Btn>
+          <span title={data.auto_why}>
+            <Btn size="sm" disabled={!data.auto_allowed}
+              onClick={() => act("autoswap", { on: !data.autoswap }, data.autoswap ? "auto-swap off" : "auto-swap on: new candidates are swapped as B on their own")}>
+              {data.autoswap ? "■ auto-swap on" : "auto-swap off"}
+            </Btn>
+          </span>
           <span className="flex items-center gap-1.5">
             <span className={`h-2 w-2 rounded-full ${a.live ? "bg-[var(--color-good)]" : "bg-[var(--color-bad)]"}`} />
             agent {a.live ? (a.cdp ? "connected to Brave" : "up, Brave not found") : "not running"}
@@ -75,6 +82,9 @@ export function SwapTab({ wsKey }: { wsKey: string }) {
           <span className="ml-auto" />
           <Btn size="sm" onClick={() => setShowAccts((v) => !v)}>test accounts</Btn>
         </div>
+        {!data.auto_allowed && (
+          <div className="border-t border-[var(--color-border)] px-3 py-1.5 text-[11px] text-[var(--color-ink-faint)]">auto-swap: {data.auto_why}</div>
+        )}
         {!a.live && (
           <div className="border-t border-[var(--color-border)] px-3 py-2 text-[11px] text-[var(--color-ink-dim)]">
             Start the debug Brave with your script, then on Windows run:{" "}
@@ -166,6 +176,8 @@ export function SwapTab({ wsKey }: { wsKey: string }) {
                   <button className="flex w-full items-center gap-2 text-left" onClick={() => setOpen(open === s.job ? null : s.job)}>
                     <Badge color={v.color} filled>{v.label}</Badge>
                     <span className="mono min-w-0 flex-1 truncate">{s.method} {s.url}</span>
+                    {s.auto && <Badge color="var(--color-ink-faint)">auto</Badge>}
+                    {s.finding ? <Badge color="var(--color-bad)" title="minted; the verify panel judges it next">finding #{s.finding}</Badge> : null}
                     <span className="mono text-[var(--color-ink-faint)]">A {s.a_status} · B {s.b_status ?? "-"}</span>
                     <span className="text-[var(--color-ink-faint)]">{fmtAgo(new Date(s.ts * 1000).toISOString())}</span>
                   </button>
