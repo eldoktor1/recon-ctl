@@ -33,6 +33,25 @@ Deviation from the brief: traffic comes from the browser over CDP, not from Burp
 WSL cannot reach Windows localhost and because replaying inside B's context means session values
 never leave the browser. Requests still go out through Burp, so Burp history stays the record.
 
+Item 4 done as the per-program auto-swap toggle (refused where the program bans automated tools);
+a B-got-A-data swap mints an `authz-swap` finding into the verify panel.
+Item 5: funnel done (`tools/funnel.py`, weekly `funnel` lane; `state/lane_funnel.json`,
+`briefings/funnel_<date>.md`). Unvalidated classes it names: unauth-data-exposure, portscan,
+takeover-dangling-ns, info-disclosure. Item 8 cadence done: 0-real lanes run x4 slower
+(`state/lane_cadence`, read live by `supervise_loop`).
+Item 6 first slice built, not yet proven on a live target:
+- `docker/v4-sandbox` image (22 Go tools), `--network none`, its only exit a unix socket to the
+  strict v4 proxy (`scripts/recon_v4_proxy.sh`, :8898): out-of-scope hosts refused, loopback and
+  anything resolving to a private address refused (tested: host services, ES, metadata, 10/8),
+  PUT/PATCH/DELETE refused, every exchange recorded under the task id.
+- `engine/v4/`: task store + reasoning stream, planner (opus, no tools) with a richness score that
+  cuts thin targets, workers (sonnet) whose ONLY tool is a command in the sandbox (stdio MCP),
+  validators that check the proxy's recorded traffic (file read, recovered secrets, personal data),
+  fingerprint dedup, mint into findings.db. Daemon lane `v4-engine` runs queued tasks.
+- recon-ui page "Engine": queue a task, live reasoning stream, tests, facts, candidates, stop.
+- Blocked: the WSL Claude login expired 2026-12-13, so the lab run stopped at the first planner
+  call. Re-run the lab (scratchpad `v4lab/lab.py`) once the operator logs in again.
+
 The always-on scheduler (old phase 5) folds into 6: the scheduler is the orchestrator picking
 targets. First real user of 2 and 3: the live TeamViewer hunt (Burp project `teamviewer`).
 

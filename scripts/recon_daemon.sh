@@ -954,6 +954,16 @@ FUNNEL_SCRIPT="${FUNNEL_SCRIPT:-$SCRIPT_DIR/../tools/funnel.py}"
 FUNNEL_INTERVAL="${FUNNEL_INTERVAL:-604800}"
 run_funnel() { [[ -f "$FUNNEL_SCRIPT" ]] && python3 "$FUNNEL_SCRIPT" --write --apply >>"$LOG_FILE" 2>&1 || true; }
 
+# v4-engine (2026-12-18): runs the oldest queued deep-target task (engine/v4/loop.py tick): planner and
+# workers on Claude (Max), tools in a --network none sandbox whose only exit is the strict recording
+# proxy (scripts/recon_v4_proxy.sh, 127.0.0.1:8898). The loop re-checks vpn_down, scope, pays and the
+# program's automation rules itself before a task starts. Runs as d0k (docker + Claude auth).
+V4_ENGINE_INTERVAL="${V4_ENGINE_INTERVAL:-120}"
+run_v4_engine() {
+  [[ -f "$STATE_DIR/vpn_down" ]] && return 0
+  ( cd "$SCRIPT_DIR/.." && timeout 14400 python3 -m engine.v4.loop tick ) >>"$LOG_DIR/v4_engine.log" 2>&1 || true
+}
+
 # recon_wcd — web-cache deception/poisoning LEAD surfacer (detect-only, cache-busted = never poisons
 # the real cache). CDN-fronted in-scope hosts only. Target-facing → run_scanner. Killswitch: v2_wcd.
 WCD_SCRIPT="${WCD_SCRIPT:-$(script_path recon_wcd.sh)}"
@@ -1299,6 +1309,7 @@ VALIDATE_FAST_SLEEP="${VALIDATE_FAST_SLEEP:-120}"
   supervise_loop "ndayrace"       "NDAYRACE_INTERVAL"      run_ndayrace       &
   supervise_loop "cve-research"   "CVE_RESEARCH_INTERVAL"  run_cve_research   &
   supervise_loop "funnel"         "FUNNEL_INTERVAL"        run_funnel         &
+  supervise_loop "v4-engine"      "V4_ENGINE_INTERVAL"     run_v4_engine      &
   supervise_loop "actchain"       "ACTCHAIN_INTERVAL"      run_actchain       &
   supervise_loop "portproto"      "PORTPROTO_INTERVAL"     run_portproto      &
   supervise_loop "gqlchain"       "GQLCHAIN_INTERVAL"      run_gqlchain       &

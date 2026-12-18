@@ -7,6 +7,7 @@ import CommandCenter from "./pages/CommandCenter";
 import Programs, { CrosshairIcon } from "./pages/Programs";
 import Console from "./pages/Console";
 import Hunter from "./pages/Hunter";
+import Engine from "./pages/Engine";
 import TargetWorkspace from "./pages/TargetWorkspace";
 import TokenGate from "./pages/TokenGate";
 import Findings from "./pages/Findings";
@@ -34,6 +35,7 @@ const NAV: NavItem[] = [
   { to: "/console", label: "Co-Pilot", icon: "✧" },
   { to: "/programs", label: "Programs", icon: <CrosshairIcon size={15} /> },
   { to: "/hunter", label: "Hunter · Class", icon: "☣" },
+  { to: "/engine", label: "Engine", icon: "⚡" },
   { to: "/findings", label: "Findings", icon: "◆" },
   { to: "/assets", label: "Asset Explorer", icon: "❑" },
   { to: "/leads", label: "Worklist", icon: "✦" },
@@ -196,6 +198,7 @@ function AppShell() {
             <Route path="/console" element={<Console />} />
             <Route path="/programs" element={<Programs />} />
             <Route path="/hunter" element={<Hunter />} />
+            <Route path="/engine" element={<Engine />} />
             <Route path="/target/:host" element={<TargetWorkspace />} />
             <Route path="/findings" element={<Findings />} />
             <Route path="/assets" element={<Assets />} />

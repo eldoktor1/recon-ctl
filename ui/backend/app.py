@@ -23,7 +23,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket, WebSock
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import (actions, claude_console, config, daemon, es, files, findings, safety, swap, workspace,
+from . import (actions, claude_console, config, daemon, engine_v4, es, files, findings, safety, swap, workspace,
                worklist)
 from .runner import run_observability, run_recon, run_state
 from .tasks import LANES, manager
@@ -755,6 +755,42 @@ async def api_swap_action(key: str, action: str, body: dict = Depends(safety.req
     except ValueError as e:
         raise HTTPException(400, str(e))
     raise HTTPException(404, "unknown action")
+
+
+# ---- v4 deep-target engine (engine/v4) ------------------------------------------------------
+@app.get("/api/engine/tasks")
+async def api_engine_tasks():
+    return await asyncio.to_thread(engine_v4.tasks)
+
+
+@app.get("/api/engine/tasks/{tid}")
+async def api_engine_task(tid: str):
+    d = await asyncio.to_thread(engine_v4.task, tid)
+    if not d:
+        raise HTTPException(404, "no such task")
+    return d
+
+
+@app.get("/api/engine/tasks/{tid}/stream")
+async def api_engine_stream(tid: str, after: int = 0):
+    return await asyncio.to_thread(engine_v4.stream, tid, after)
+
+
+@app.post("/api/engine/tasks")
+async def api_engine_create(body: dict = Depends(safety.require_confirm)):
+    try:
+        return engine_v4.create(str(body.get("program") or ""), str(body.get("target") or ""),
+                                str(body.get("goal") or ""))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/engine/tasks/{tid}/stop")
+async def api_engine_stop(tid: str, body: dict = Depends(safety.require_confirm)):
+    try:
+        return engine_v4.stop(tid)
+    except ValueError as e:
+        raise HTTPException(404, str(e))
 
 
 @app.get("/api/workspaces/{key}")

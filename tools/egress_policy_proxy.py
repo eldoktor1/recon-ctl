@@ -23,8 +23,10 @@ Policy file is re-read when it changes. A per-minute summary goes to state/egres
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import json
 import os
+import socket
 import subprocess
 import time
 from pathlib import Path
@@ -49,6 +51,10 @@ RECORD = os.environ.get("EGRESS_RECORD") == "1"
 FLOWS = BASE / "v4" / "flows"
 BODY_CAP = 262144
 REDACT = {"authorization", "cookie", "set-cookie", "proxy-authorization", "x-api-key"}
+# EGRESS_METHODS (engine instance): the only HTTP methods an in-scope request may use, e.g.
+# "GET,HEAD,OPTIONS,POST". Anything else (PUT/PATCH/DELETE) is refused with a 405 before it
+# leaves, so no agent can change or delete a target's data whatever its prompt says.
+METHODS = {m.strip().upper() for m in os.environ.get("EGRESS_METHODS", "").split(",") if m.strip()}
 DEFAULT_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
               "(KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36")
 DEFAULT_TAG = "bug-bounty-eldoktor1"
@@ -74,8 +80,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import focus  # noqa: E402  (tools/focus.py: the programs the pipeline may touch)
 
 
+# EGRESS_LAB_HOSTS (tests only): "host:port" lab targets a strict instance may still reach on a
+# local address. Never set on a live instance.
+LAB = {h.strip().lower() for h in os.environ.get("EGRESS_LAB_HOSTS", "").split(",") if h.strip()}
+
+
 def _own(host: str) -> bool:
-    return host in LOCAL or host in OWN_INFRA or host.endswith(OAST_SUFFIXES)
+    """Our own endpoints, tunnelled untouched. In STRICT mode (the engine sandbox) loopback is
+    NOT ours: it would hand a worker the host's own services and the daemon's non-strict proxy."""
+    if host in LOCAL:
+        return not STRICT
+    return host in OWN_INFRA or host.endswith(OAST_SUFFIXES)
 
 
 class EgressPolicy:
@@ -208,6 +223,26 @@ class EgressPolicy:
             flow.response = http.Response.make(403, b"egress-policy: program not in focus",
                                                {"Content-Type": "text/plain"})
 
+    async def server_connect(self, data) -> None:
+        """STRICT: never open a connection to a loopback, private, link-local or reserved address,
+        whatever name led there. An in-scope name can resolve inside (a stale record, or on
+        purpose); the sandbox must not reach the host, the LAN or a cloud metadata service."""
+        if not STRICT or not data.server.address:
+            return
+        host, port = str(data.server.address[0]).lower(), data.server.address[1]
+        if f"{host}:{port}" in LAB:
+            return
+        try:
+            infos = await asyncio.to_thread(socket.getaddrinfo, host, port, 0, socket.SOCK_STREAM)
+        except OSError:
+            return  # unresolvable: mitmproxy's own connect fails the same way
+        for info in infos:
+            ip = ipaddress.ip_address(info[4][0].split("%")[0])
+            if not ip.is_global:
+                self._count("_strict_internal", "refused")
+                data.server.error = f"egress-policy: {host} resolves to non-public {ip} (strict)"
+                return
+
     async def tls_clienthello(self, data: tls.ClientHelloData) -> None:
         """Only decrypt traffic to in-scope assets. Everything else the daemon reaches (Claude,
         GitHub, NVD, Shodan, crt.sh, Discord, OAST collectors) is tunnelled untouched, so those
@@ -244,6 +279,12 @@ class EgressPolicy:
                 flow.kill()
                 return
             self._count("_out_of_scope", "passed")
+            return
+        if METHODS and flow.request.method.upper() not in METHODS:
+            self._count("_method_refused", "refused")
+            flow.response = http.Response.make(
+                405, f"egress-policy: {flow.request.method} not allowed for engine tasks".encode(),
+                {"Content-Type": "text/plain"})
             return
         if self._off_focus(key, host):
             flow.kill()  # plain-HTTP to an off-focus program: drop, never a fake response
