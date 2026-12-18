@@ -304,9 +304,12 @@ def mint(tid: str, cand: dict, why: str, flows: list[dict]) -> int | None:
     f = flows[0] if flows else {}
     from urllib.parse import urlsplit
     host = (urlsplit(cand["url"]).hostname or t["target"]).lower()
-    evidence = {"test": f"v4 engine task {tid}", "class": cand["klass"], "claim": cand["claim"], "poc": cand["poc"],
-                "oracle": why, "flow_id": f.get("id"), "url": cand["url"], "method": cand["method"],
-                "status": f.get("status"), "response_head": (f.get("resp_body") or "")[:1500],
+    sys.path.insert(0, str(REPO))
+    from engine.impact import redact_text
+    evidence = {"test": f"v4 engine task {tid}", "class": cand["klass"], "claim": redact_text(cand["claim"]),
+                "poc": redact_text(cand["poc"]), "oracle": why, "flow_id": f.get("id"), "url": cand["url"],
+                "method": cand["method"], "status": f.get("status"),
+                "response_head": redact_text((f.get("resp_body") or "")[:1500]),
                 "request_headers": f.get("req_headers"), "at": datetime.now(timezone.utc).isoformat()}
     try:
         sys.path.insert(0, str(REPO))

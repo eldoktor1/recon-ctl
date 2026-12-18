@@ -57,7 +57,10 @@ def task_dir(tid: str) -> Path:
 
 
 def stream(tid: str, kind: str, **data) -> None:
-    """Append one step to the task's reasoning stream (what recon-ui shows live)."""
+    """Append one step to the task's reasoning stream (what recon-ui shows live). Recovered
+    secrets are redacted here; the model saw them, the operator's screen and logs do not."""
+    data = {k: (_redact(v) if isinstance(v, str) and k in ("out", "text", "value", "claim", "summary", "cmd") else v)
+            for k, v in data.items()}
     rec = {"ts": round(time.time(), 2), "kind": kind, **data}
     with (task_dir(tid) / "stream.jsonl").open("a", encoding="utf-8") as f:
         f.write(json.dumps(rec, ensure_ascii=False) + "\n")
@@ -144,8 +147,16 @@ def fingerprint(klass: str, url: str, method: str) -> str:
     return hashlib.sha1(f"{klass}|{(method or 'GET').upper()}|{u.hostname}|{u.path}|{q}".encode()).hexdigest()[:16]
 
 
+def _redact(text: str) -> str:
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    from engine.impact import redact_text
+    return redact_text(text)
+
+
 def add_candidate(tid: str, iid: int | None, cand: dict) -> int | None:
     fp = fingerprint(cand.get("class", ""), cand.get("url", ""), cand.get("method", ""))
+    cand = {**cand, "claim": _redact(str(cand.get("claim", ""))), "poc": _redact(str(cand.get("poc", "")))}
     with connect() as c:
         cur = c.execute(
             "INSERT OR IGNORE INTO candidates(task_id, intent_id, klass, url, method, claim, poc, oracle, fingerprint, created_at) "

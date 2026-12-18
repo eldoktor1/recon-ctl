@@ -75,6 +75,22 @@ def redact(name: str, raw: bytes, keep: int) -> str:
     return f"{head}{'*' * max(4, min(12, len(s) - keep))} (len={len(s)})"
 
 
+def redact_text(text: str) -> str:
+    """The same text with every recoverable credential replaced by its redacted form, so
+    evidence, claims and logs can quote a response without carrying a usable secret."""
+    if not text:
+        return text
+    blob = text.encode("utf-8", "replace")
+    for name, rx, keep in SECRET_PATTERNS:
+        def sub(m, name=name, keep=keep):
+            raw = m.group(1) if m.groups() else m.group(0)
+            if _is_junk(raw):
+                return m.group(0)
+            return m.group(0).replace(raw, redact(name, raw, keep).encode())
+        blob = rx.sub(sub, blob)
+    return blob.decode("utf-8", "replace")
+
+
 def _is_junk(raw: bytes) -> bool:
     r = raw.strip()
     if not r or len(set(r)) <= 2:

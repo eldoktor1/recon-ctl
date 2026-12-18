@@ -49,8 +49,12 @@ Item 6 first slice built, not yet proven on a live target:
   validators that check the proxy's recorded traffic (file read, recovered secrets, personal data),
   fingerprint dedup, mint into findings.db. Daemon lane `v4-engine` runs queued tasks.
 - recon-ui page "Engine": queue a task, live reasoning stream, tests, facts, candidates, stop.
-- Blocked: the WSL Claude login expired 2026-12-13, so the lab run stopped at the first planner
-  call. Re-run the lab (scratchpad `v4lab/lab.py`) once the operator logs in again.
+- Lab run passed 2026-12-18 (local fake billing app, after the WSL Claude login was renewed): round 1
+  mined the JS, found the "TODO remove before go-live" route leaking AWS + DB credentials and the
+  path traversal on the export param; both validated on recorded traffic and minted; round 2 the
+  planner scored richness 2 and ended it. 11 sandbox commands, 81 recorded exchanges. Evidence,
+  candidates and the stream now carry redacted secrets only (`impact.redact_text`).
+- Next: first live on-demand task on a committed program, then always-on picks from the fresh feed.
 
 The always-on scheduler (old phase 5) folds into 6: the scheduler is the orchestrator picking
 targets. First real user of 2 and 3: the live TeamViewer hunt (Burp project `teamviewer`).
