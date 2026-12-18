@@ -23,7 +23,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket, WebSock
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import (actions, claude_console, config, daemon, es, files, findings, safety, workspace,
+from . import (actions, claude_console, config, daemon, es, files, findings, safety, swap, workspace,
                worklist)
 from .runner import run_observability, run_recon, run_state
 from .tasks import LANES, manager
@@ -680,6 +680,79 @@ async def api_workspace_walk(key: str):
             "<meta name=viewport content=\"width=device-width,initial-scale=1\"></head><body>"
             f"{body}</body></html>")
     return {"key": key, "html": page}
+
+
+# --------------------------------------------------------------------------- A/B swap co-pilot
+# tools/swap_agent.mjs (Windows, CDP on the debug Brave) talks to the /api/swap/agent/* routes
+# with the UI token; a browser page never calls them (an Origin header is refused). The operator
+# routes drive the "A/B swaps" tab. Hard lines live in swap.py, not here.
+def _agent_only(request: Request) -> None:
+    if request.headers.get("origin"):
+        raise HTTPException(403, "agent route")
+
+
+@app.get("/api/swap/agent/config")
+async def api_swap_agent_config(request: Request):
+    _agent_only(request)
+    return swap.agent_config()
+
+
+@app.post("/api/swap/agent/poll")
+async def api_swap_agent_poll(request: Request):
+    _agent_only(request)
+    return {"jobs": await asyncio.to_thread(swap.agent_poll, await request.json())}
+
+
+@app.post("/api/swap/agent/flows")
+async def api_swap_agent_flows(request: Request):
+    _agent_only(request)
+    body = await request.json()
+    key = swap.active_key()
+    if not key or body.get("key") != key:
+        return {"kept": 0, "dropped": len(body.get("flows") or []), "detail": "capture not active for this program"}
+    return await asyncio.to_thread(swap.ingest, key, (body.get("flows") or [])[:500])
+
+
+@app.post("/api/swap/agent/result")
+async def api_swap_agent_result(request: Request):
+    _agent_only(request)
+    return await asyncio.to_thread(swap.agent_result, await request.json())
+
+
+@app.get("/api/swap/{key}")
+async def api_swap(key: str):
+    if not workspace.load(key):
+        raise HTTPException(404, "workspace not found")
+    return await asyncio.to_thread(swap.summary, key)
+
+
+@app.get("/api/swap/{key}/job/{jid}")
+async def api_swap_job(key: str, jid: str):
+    d = await asyncio.to_thread(swap.swap_detail, key, jid)
+    if not d:
+        raise HTTPException(404, "no such swap")
+    return d
+
+
+@app.post("/api/swap/{key}/{action}")
+async def api_swap_action(key: str, action: str, body: dict = Depends(safety.require_confirm)):
+    if not workspace.load(key):
+        raise HTTPException(404, "workspace not found")
+    try:
+        if action == "capture":
+            return swap.set_capture(key, bool(body.get("on")))
+        if action == "role":
+            return swap.set_role(key, str(body.get("ctx") or ""), str(body.get("role") or ""))
+        if action == "accounts":
+            return {"accounts": swap.save_accounts(key, body.get("accounts") or [])}
+        if action == "swap":
+            ids = body.get("flows") or [body.get("flow")]
+            return {"jobs": [swap.queue_swap(key, str(f))["id"] for f in ids if f][:25]}
+        if action == "login":
+            return {"job": swap.queue_login(key, str(body.get("role") or ""))["id"]}
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    raise HTTPException(404, "unknown action")
 
 
 @app.get("/api/workspaces/{key}")

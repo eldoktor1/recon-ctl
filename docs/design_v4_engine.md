@@ -23,6 +23,16 @@ biggest jump came from staying logged in through a real browser.
 | 7 | Program module v2 on the engine (one folder per program, needs-you queue, coverage from executed tests) | v4 phase 4 | Infomaniak and TeamViewer run as engine tasks |
 | 8 | Rebalance by yield (0-real lanes to low cadence) + Google API key to Firebase signup chain, then delete dead lanes | brief P7, v4 phase 6 | budget follows yield; dead lanes removed |
 
+Status 2026-12-18: item 1 done (proxy recording + strict, tested). Items 2 + 3 first slice done:
+`tools/swap_agent.mjs` (Windows, CDP) captures per browser context, replays A's request inside B's
+context, keeps sessions alive and re-logs in from the vault; `ui/backend/swap.py` builds the object
+map, ranks candidates (sibling boost after a hit), judges blocked / B's own / public / B got A's data /
+differs; recon-ui tab "A/B swaps". Tested end to end against a local fake app (leaky, secure and
+session-scoped endpoints all judged right; a 401 on the session check re-logged B in unattended).
+Deviation from the brief: traffic comes from the browser over CDP, not from Burp history, because
+WSL cannot reach Windows localhost and because replaying inside B's context means session values
+never leave the browser. Requests still go out through Burp, so Burp history stays the record.
+
 The always-on scheduler (old phase 5) folds into 6: the scheduler is the orchestrator picking
 targets. First real user of 2 and 3: the live TeamViewer hunt (Burp project `teamviewer`).
 

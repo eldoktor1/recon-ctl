@@ -10,6 +10,7 @@ import { HostDrawer } from "../components/HostDrawer";
 import { GuideStream } from "../components/GuideStream";
 import { AutoNote } from "../components/AutoNote";
 import Console from "./Console";
+import { SwapTab } from "../components/SwapTab";
 import { useResizable } from "../components/useResizable";
 import { getTask, setTask, clearTask, getNum, setNum, claimDone } from "../taskStore";
 import { api, type WorkspacesResp, type WorkspaceSummary, type WorkspaceCandidate,
@@ -205,7 +206,7 @@ function RailRow({ w, active, onClick }: { w: WorkspaceSummary; active: boolean;
 }
 
 // --- Workspace view: header + sub-tabs ---------------------------------------
-type Tab = "walk" | "guided" | "overview" | "wstg" | "stride" | "copilot" | "notes";
+type Tab = "walk" | "swap" | "guided" | "overview" | "wstg" | "stride" | "copilot" | "notes";
 
 function WorkspaceView({ ws, onChanged, onTask, onDeleted }:
   { ws: WorkspaceDetail; onChanged: () => void; onTask: (tid: number) => void;
@@ -268,6 +269,8 @@ function WorkspaceView({ ws, onChanged, onTask, onDeleted }:
     // Walk view first (operator 2026-12-02): the same clean board the published walk artifact
     // shows, rendered live from this workspace by tools/walk_report.py.
     { id: "walk", label: "Walk view" },
+    // A/B swaps (v4 2026-12-18): live authz candidates from the operator's own browsing.
+    { id: "swap", label: "A/B swaps" },
     { id: "guided", label: "◎ Guided" }, { id: "overview", label: "Overview" },
     { id: "stride", label: `STRIDE · ${strideN}` },
     { id: "wstg", label: `WSTG · ${done}/${total}` },
@@ -332,6 +335,7 @@ function WorkspaceView({ ws, onChanged, onTask, onDeleted }:
       </div>
 
       {tab === "walk" && <WalkTab wsKey={ws.key} />}
+      {tab === "swap" && <SwapTab wsKey={ws.key} />}
       {tab === "guided" && <GuidedTab ws={ws} onChanged={onChanged} onTask={onTask} />}
       {tab === "overview" && (
         <div className="min-h-0 flex-1 space-y-3 overflow-auto pb-4">

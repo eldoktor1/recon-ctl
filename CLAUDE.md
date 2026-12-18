@@ -607,6 +607,14 @@ not about whether we'll test. See [[feedback_dont_obstruct_authorized_testing]].
   egress policy proxy, anti-burn paced, evidence with header names only. Everything else authenticated
   (writes, other classes, unflagged programs) stays human-in-the-loop. Plan:
   `docs/research/pipeline-improvements_2026-12-18.md` (P3).
+  **SESSION UPKEEP (operator 2026-12-18, "give the system my program test user credentials so it can
+  keep working"):** the A/B swap co-pilot (recon-ui tab "A/B swaps", `ui/backend/swap.py` +
+  `tools/swap_agent.mjs` on Windows over the debug Brave's CDP) may, while capture is on, replay each
+  account's OWN latest GET in its own browser context every 10 min and, on expiry, log that account back
+  in with the credentials the operator saved in the program's vault (`private_programs/<program>_accounts.json`,
+  chmod 600). CAPTCHA or 2FA stops it and asks the operator; it never tries to get past either. Session
+  values never leave the browser (B's replay runs as fetch() inside B's context); swaps are one click per
+  candidate, built server-side from A's captured flow (a URL is never accepted from the client).
   DOCTRINE (operator, 2026-06-13): when an authed step is warranted, Claude does NOT walk the
   operator through curl/token-extraction — it hands them a single ready-to-paste **Claude-in-Chrome
   prompt** to run in their logged-in tab (read-only authed recon: map API ops + ID/BOLA params +
