@@ -544,6 +544,13 @@ supervise_loop() {
     fi
     load_runtime_env  # so children always see fresh env (re-checks AC/battery)
     local sleep_secs="${!sleep_var}"
+    # CADENCE BY YIELD (v4 2026-12-18): tools/funnel.py --apply writes state/lane_cadence
+    # ("<lane> <factor>" per line) for lanes whose record is all noise (>=10 mints, 0 real in 180
+    # days). Re-read every cycle like lane_allow, so the weekly funnel run takes effect live.
+    if [[ -f "$STATE_DIR/lane_cadence" ]]; then
+      local _cf; _cf="$(awk -v n="$name" '$1==n && $2 ~ /^[0-9]+$/ {print $2; exit}' "$STATE_DIR/lane_cadence")"
+      [[ -n "$_cf" && "$_cf" -gt 1 && "$_cf" -le 24 ]] && sleep_secs=$(( sleep_secs * _cf ))
+    fi
 
     # vpnguard logs its own state changes; logging every 20s here is pure noise.
     # Scanner loops get threads/rate context; lightweight loops get nothing extra.
@@ -940,6 +947,13 @@ CVE_RESEARCH_INTERVAL="${CVE_RESEARCH_INTERVAL:-3600}"
 run_cve_research() { [[ -f "$CVE_RESEARCH_SCRIPT" ]] && \
   python3 "$CVE_RESEARCH_SCRIPT" >>"$LOG_FILE" 2>&1 || true; }
 
+# funnel (v4 2026-12-18): weekly per-lane funnel (minted -> real -> reported -> accepted -> paid) and
+# the cadence it earns (state/lane_cadence, applied live by supervise_loop). Reads findings.db only,
+# no target traffic, runs as d0k.
+FUNNEL_SCRIPT="${FUNNEL_SCRIPT:-$SCRIPT_DIR/../tools/funnel.py}"
+FUNNEL_INTERVAL="${FUNNEL_INTERVAL:-604800}"
+run_funnel() { [[ -f "$FUNNEL_SCRIPT" ]] && python3 "$FUNNEL_SCRIPT" --write --apply >>"$LOG_FILE" 2>&1 || true; }
+
 # recon_wcd — web-cache deception/poisoning LEAD surfacer (detect-only, cache-busted = never poisons
 # the real cache). CDN-fronted in-scope hosts only. Target-facing → run_scanner. Killswitch: v2_wcd.
 WCD_SCRIPT="${WCD_SCRIPT:-$(script_path recon_wcd.sh)}"
@@ -1284,6 +1298,7 @@ VALIDATE_FAST_SLEEP="${VALIDATE_FAST_SLEEP:-120}"
   supervise_loop "freshchain"     "FRESHCHAIN_INTERVAL"    run_freshchain     &
   supervise_loop "ndayrace"       "NDAYRACE_INTERVAL"      run_ndayrace       &
   supervise_loop "cve-research"   "CVE_RESEARCH_INTERVAL"  run_cve_research   &
+  supervise_loop "funnel"         "FUNNEL_INTERVAL"        run_funnel         &
   supervise_loop "actchain"       "ACTCHAIN_INTERVAL"      run_actchain       &
   supervise_loop "portproto"      "PORTPROTO_INTERVAL"     run_portproto      &
   supervise_loop "gqlchain"       "GQLCHAIN_INTERVAL"      run_gqlchain       &
