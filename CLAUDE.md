@@ -600,6 +600,13 @@ not about whether we'll test. See [[feedback_dont_obstruct_authorized_testing]].
   a trusted harness runs them — the model never executes anything itself (it gets no shell).
 - Authenticated live-target testing stays human-in-the-loop. The pipeline / any agent
   must NOT autonomously issue **authenticated** requests against live bug-bounty targets.
+  **ONE EXCEPTION (operator 2026-12-18, "no that fine allow it"): the A-vs-B swap lane** may run
+  unattended (overnight) on programs the operator explicitly flags, ONLY with the operator's own two test
+  accounts (sessions from the session broker), READ-ONLY methods (GET/HEAD), replaying ONLY ids seen in
+  account A's own captured traffic (never synthesised, never enumerated), scope+pays-gated, through the
+  egress policy proxy, anti-burn paced, evidence with header names only. Everything else authenticated
+  (writes, other classes, unflagged programs) stays human-in-the-loop. Plan:
+  `docs/research/pipeline-improvements_2026-12-18.md` (P3).
   DOCTRINE (operator, 2026-06-13): when an authed step is warranted, Claude does NOT walk the
   operator through curl/token-extraction — it hands them a single ready-to-paste **Claude-in-Chrome
   prompt** to run in their logged-in tab (read-only authed recon: map API ops + ID/BOLA params +
