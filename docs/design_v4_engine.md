@@ -88,7 +88,7 @@ Read from github.com/BaaRai/ARTEX at 8f91643 (about 120k lines of Go plus a Next
             v                                       rate limit, scanner block
    candidate finding ---> validator (harness, no model)    |
             |                 replay + oracle              v
-            v                                     Mullvad tunnel pool (gluetun)
+            v                                     host Mullvad exit           
    fingerprint dedup ---> report writer ---> #review + recon-ui worklist
 ```
 

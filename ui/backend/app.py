@@ -30,9 +30,32 @@ from .tasks import LANES, manager
 
 app = FastAPI(title="recon-ui", version="0.1.0", docs_url=None, redoc_url=None, openapi_url=None)
 
+def _walk_script_hash() -> str:
+    """CSP source for the program-walk board's one inline script (tools/walk_report.py JS).
+
+    The walk view shows that board in a srcdoc iframe, and a srcdoc frame inherits this page's
+    policy, so `script-src 'self'` blocked the board's tab and expand/collapse script: the
+    operator could not open "Full walk" (2026-12-16). Allowing that exact script by its hash
+    keeps every other inline script blocked."""
+    import base64
+    import hashlib
+    import importlib.util
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "walk_report_csp", str(config.REPO_DIR / "tools" / "walk_report.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)  # type: ignore[union-attr]
+        js = mod.JS
+        body = js[js.index(">") + 1: js.rindex("</script>")]
+        return " 'sha256-" + base64.b64encode(hashlib.sha256(body.encode()).digest()).decode() + "'"
+    except Exception:
+        return ""
+
+
 _CSP = (
     "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "
-    "script-src 'self'; connect-src 'self' ws: wss:; frame-ancestors 'none'; base-uri 'none'"
+    f"script-src 'self'{_walk_script_hash()}; connect-src 'self' ws: wss:; "
+    "frame-ancestors 'none'; base-uri 'none'"
 )
 
 

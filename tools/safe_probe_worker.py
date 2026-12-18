@@ -32,55 +32,16 @@ UA = os.environ.get("PROBE_UA",
 METHODS = {"GET", "HEAD", "OPTIONS"}
 _CTX = ssl.create_default_context(); _CTX.check_hostname = False; _CTX.verify_mode = ssl.CERT_NONE
 
-# --- multi-egress rotation (2026-08-22) ------------------------------------------------
-# Every probe used to leave from the single host Mullvad exit, so the ai-hunter and the
-# VERIFY gate shared one IP and one rate-limit budget with each other. A cooldown armed by
-# one lane blinded the others, and blocked probes became `evidence_state: blocked`
-# hypotheses — the mechanism behind the 19 [UNVERIFIED] entries on the 2026-08-22 card.
-# Rotating across the gluetun pool gives each probe a fresh exit and multiplies the budget.
-#
-# SAFETY: the pool file holds ONLY tunnels recon_multitunnel.sh verified as live Mullvad
-# exits; gluetun runs FIREWALL=on behind the host tunnel, so a proxied request can never
-# egress on the real ISP. The SSRF/metadata guard below still resolves and validates the
-# TARGET locally before any connection, so proxying cannot be used to reach internal infra.
-# Absent/empty pool, or SAFE_PROBE_PROXY=0, => direct (unchanged behaviour).
-_PROXY_LIST = os.environ.get("SAFE_PROBE_PROXY_LIST",
-                             os.path.expanduser("~/recon/state/egress_proxies.txt"))
-_PROXY_RR   = os.environ.get("SAFE_PROBE_PROXY_RR",
-                             os.path.expanduser("~/recon/state/safe_probe_rr.idx"))
-_PROXY_ON   = os.environ.get("SAFE_PROBE_PROXY", "1") != "0"
-
-
 # EGRESS POLICY PROXY (2026-12-02): when the daemon runs the policy proxy, every probe goes
 # through it, so each program's required User-Agent tag and rate limit are applied. There is
-# no direct fallback in that mode: a direct retry would reach the target untagged.
+# no direct fallback in that mode: a direct retry would reach the target untagged. (The
+# gluetun multi-exit rotation that used to live here was retired 2026-12-16: one Mullvad exit.)
 _POLICY_PROXY = os.environ.get("EGRESS_POLICY_PROXY", "").strip()
 
 
 def _pick_proxy():
-    """Round-robin the next healthy exit. Returns None to go direct (always safe)."""
-    if _POLICY_PROXY:
-        return _POLICY_PROXY
-    if not _PROXY_ON:
-        return None
-    try:
-        with open(_PROXY_LIST) as fh:
-            pool = [l.strip() for l in fh if l.strip() and not l.startswith("#")]
-        if not pool:
-            return None
-        try:
-            i = int(open(_PROXY_RR).read().strip() or 0)
-        except Exception:
-            i = 0
-        i %= len(pool)
-        try:
-            with open(_PROXY_RR, "w") as fh:
-                fh.write(str((i + 1) % len(pool)))
-        except Exception:
-            pass          # a read-only state dir must not break probing
-        return pool[i]
-    except Exception:
-        return None       # any pool problem => direct, never a failed probe
+    """The policy proxy when the daemon runs one; otherwise None (direct, host Mullvad exit)."""
+    return _POLICY_PROXY or None
 
 # --- edge/WAF vs application block classification --------------------------------------
 # A 403 is not one thing. An EDGE (CDN/WAF) 403 is a path/rule refusal: the application never

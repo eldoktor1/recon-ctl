@@ -51,11 +51,19 @@ OWN_INFRA = {
     "api.github.com", "github.com", "raw.githubusercontent.com", "objects.githubusercontent.com",
     "codeload.github.com", "discord.com", "discordapp.com", "am.i.mullvad.net", "crt.sh",
     "services.nvd.nist.gov", "www.cisa.gov", "api.shodan.io", "search.censys.io",
+    "app.intigriti.com", "www.intigriti.com", "registry.npmjs.org", "pypi.org",
+    "files.pythonhosted.org", "proxy.golang.org", "api.osv.dev", "epss.empiricalsecurity.com",
 }
+OAST_SUFFIXES = (".oast.pro", ".oast.fun", ".oast.live", ".oast.site", ".oast.online", ".oast.me",
+                 ".interact.sh")
+
+import sys  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import focus  # noqa: E402  (tools/focus.py: the programs the pipeline may touch)
 
 
 def _own(host: str) -> bool:
-    return host in LOCAL or host in OWN_INFRA
+    return host in LOCAL or host in OWN_INFRA or host.endswith(OAST_SUFFIXES)
 
 
 class EgressPolicy:
@@ -147,6 +155,31 @@ class EgressPolicy:
             self.stats, self.stats_ts = {}, time.time()
 
     # ------------------------------------------------------------------ hooks
+    def _off_focus(self, key: str, host: str) -> bool:
+        """An in-scope host whose program is outside the focus (tools/focus.py). Counted with a
+        sample host per program, so collateral (a tool's own endpoint caught by it) is visible."""
+        if not key or focus.allows(key):
+            return False
+        s = self.stats.setdefault("_focus_refused", {})
+        s[key] = s.get(key, 0) + 1
+        samples = self.stats.setdefault("_focus_refused_sample", {})
+        samples.setdefault(key, host)
+        return True
+
+    async def http_connect(self, flow: http.HTTPFlow) -> None:
+        """Refuse an off-focus HTTPS host at CONNECT, so no tunnel and no TLS ever opens: the tool
+        sees a proxy error, not a target response it could record as a live host."""
+        host = (flow.request.pretty_host or "").lower().rstrip(".")
+        if not host or _own(host) or not focus.enabled():
+            return
+        try:
+            key = await self._program(host)
+        except Exception:  # noqa: BLE001
+            return  # the request hook refuses failed lookups
+        if self._off_focus(key, host):
+            flow.response = http.Response.make(403, b"egress-policy: program not in focus",
+                                               {"Content-Type": "text/plain"})
+
     async def tls_clienthello(self, data: tls.ClientHelloData) -> None:
         """Only decrypt traffic to in-scope assets. Everything else the daemon reaches (Claude,
         GitHub, NVD, Shodan, crt.sh, Discord, OAST collectors) is tunnelled untouched, so those
@@ -177,6 +210,9 @@ class EgressPolicy:
             return
         if not key:
             self._count("_out_of_scope", "passed")
+            return
+        if self._off_focus(key, host):
+            flow.kill()  # plain-HTTP to an off-focus program: drop, never a fake response
             return
         rules = self._rules(key)
         ua = flow.request.headers.get("User-Agent", "").strip() or DEFAULT_UA

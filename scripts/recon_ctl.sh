@@ -179,7 +179,6 @@ cmd_start() {
         *) echo "REFUSING to start: could not CONFIRM Mullvad egress. Override: RECON_SKIP_VPN_CHECK=1 recon-start"; return 1 ;;
       esac
     fi
-    [[ -f "$STATE_DIR/multitunnel_on" ]] && echo "multitunnel: ON (daemon reads the flag)"
     sudo -n systemctl reset-failed recon-daemon.service 2>/dev/null || true
     if sudo -n systemctl start recon-daemon.service 2>/dev/null; then
       sleep 1
@@ -221,10 +220,6 @@ cmd_start() {
          echo "  Verify your exit IP, then override: RECON_SKIP_VPN_CHECK=1 recon-start"; return 1 ;;
     esac
   fi
-  # Multi-tunnel egress opt-in (scripts/recon_multitunnel.sh on|off). When the toggle file
-  # exists, the daemon's run_scanner round-robins target traffic across the gluetun Mullvad
-  # proxy pool (state/egress_proxies.txt). Persists across restarts; absent => single-exit.
-  [[ -f "$STATE_DIR/multitunnel_on" ]] && { export MULTITUNNEL=1; echo "multitunnel: ON (egress via gluetun proxy pool)"; }
   nohup bash "$DAEMON" >/dev/null 2>&1 &
   sleep 1
   if [[ -s "$PID_FILE" ]] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then
@@ -2690,15 +2685,6 @@ case "${1:-}" in
                 shift
                 [[ -n "${1:-}" ]] || { echo "usage: recon-panel <host> [host...] [--dry-run]" >&2; exit 1; }
                 python3 "$SCRIPT_DIR/recon_panel_chain.py" "$@" ;;
-  multitunnel|tunnels)
-                # gluetun Mullvad proxy pool: status | health | heal | autoheal | add <conf> <port>.
-                # `health` probes each exit for real and rewrites the live pool to the healthy
-                # subset, so a dead tunnel stops silently eating 1-in-N scans. `autoheal` also
-                # SWAPS a still-dead exit to a random working config from the all-exits folder
-                # (MT_HEAL_POOL) and tops the pool back to strength — the self-healing path the
-                # watchdog runs on its cadence.
-                shift
-                bash "$SCRIPT_DIR/recon_multitunnel.sh" "${@:-status}" ;;
   program-gate|pgate)
                 # Batch eligibility gate over every program we hold scope for, scored for the
                 # odds of an AUTHENTICATED authorization bug. Pure data — no target traffic.

@@ -22,6 +22,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import focus  # noqa: E402  (tools/focus.py)
+
 BASE = Path(os.environ.get("BASE_DIR", os.path.expanduser("~/recon")))
 REPO = Path(__file__).resolve().parent.parent
 POLICY = BASE / "state" / "program_policy.json"
@@ -57,7 +60,7 @@ def main(argv: list[str]) -> int:
         if not (row.get("in_scope") and not row.get("out_of_scope") and row.get("pays")):
             continue
         key = f"{row.get('platform')}:{row.get('program')}"
-        if allowed(kind, policy.get(key)):
+        if focus.allows(key) and allowed(kind, policy.get(key)):
             print(row["host"])
             kept += 1
     print(f"[policy_filter] {kind}: {kept}/{len(hosts)} host(s) allowed by their program's rules", file=sys.stderr)

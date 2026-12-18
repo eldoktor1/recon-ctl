@@ -57,12 +57,10 @@ SEED → MODEL → HYPOTHESIZE → TEST → VERIFY → MINT → LEARN, per high-
 - CHANGE: seed instead of open-ended; give the hunter the probe loop as hands (not verify-only);
   multi-trajectory; Opus deep on the curated few (invert the spend); verdict = execution, panel second.
 
-## Throughput / multi-exit note
-The hunt is reasoning-heavy and sends FEW, surgical requests — so one hunt rarely nears an IP rate
-limit. The multiple Mullvad exits pay off for (a) running MANY parallel hunters/trajectories (one
-program per IP, polite, no shared rate budget) and (b) the request-heavy CONFIRM phase (dalfox/sqlmap/
-fuzz). Not a multiplier for a single hunt. (See scripts/recon_multitunnel.sh; MT_LANES scopes IPs to
-confirm/unique lanes, never bulk.)
+## Throughput note
+The hunt is reasoning-heavy and sends FEW, surgical requests, so one hunt rarely nears an IP rate
+limit. All target traffic leaves through the one host Mullvad exit via the egress policy proxy,
+which paces each host to its program's rules. (The gluetun multi-exit pool was retired 2026-12-16.)
 
 ## Hard lines (unchanged — these make it LEGIT *and* VALID, not Anthropic-appeasement)
 Authorized + in-scope + pays-confirmed only; 2 OWNED accounts for IDOR/BAC (guessing a stranger's id

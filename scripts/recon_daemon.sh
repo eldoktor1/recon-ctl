@@ -301,10 +301,6 @@ if ! flock -n 8; then
 fi
 echo $$ >&8
 
-# Multi-tunnel egress: honor the toggle flag regardless of launcher (systemd unit or
-# legacy nohup) — run_scanner reads MULTITUNNEL. (cmd_start used to export this.)
-[[ -f "$STATE_DIR/multitunnel_on" ]] && export MULTITUNNEL=1
-
 # Orphan reaper (2026-06-25): we now hold the single-instance flock, so ANY other
 # recon_daemon.sh process is a stale supervise-loop orphan from a prior instance that
 # was SIGKILLed (WSL reap) WITHOUT running its shutdown trap. Unreaped, these pile up
