@@ -3,6 +3,7 @@
 through the egress policy proxy.
 
     policy_filter.py portscan < hosts.txt > allowed.txt
+    policy_filter.py focus    < hosts.txt > allowed.txt   (in scope, paying, in focus)
 
 WHY (2026-12-02): port scanning (naabu SYN packets) and protocol probes on open ports are raw
 TCP, so the proxy cannot tag or pace them, and many programs forbid port scanning outright
@@ -32,6 +33,8 @@ SCOPE = REPO / "scripts" / "recon_scope_check.sh"
 
 
 def allowed(kind: str, pol: dict | None) -> bool:
+    if kind == "focus":
+        return True  # in scope + paying + in focus is checked by the caller
     if not pol:
         return False
     if kind == "portscan":
@@ -41,7 +44,7 @@ def allowed(kind: str, pol: dict | None) -> bool:
 
 def main(argv: list[str]) -> int:
     kind = argv[0] if argv else ""
-    if kind not in ("portscan",):
+    if kind not in ("portscan", "focus"):
         print(__doc__, file=sys.stderr)
         return 2
     hosts = [h.strip().lower() for h in sys.stdin if h.strip()]

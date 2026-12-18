@@ -278,6 +278,16 @@ process_batch() {
   local httpx_out="$tmpd/httpx.jsonl"
   local norm_out="$tmpd/normalized.jsonl"
 
+  # FOCUS (operator 2026-12-16): with state/focus_mode set, probe only hosts of the focused
+  # programs (tools/focus.py). The egress proxy would refuse the rest anyway; filtering here
+  # keeps the prober's time on the focus instead of on hosts that can only be refused.
+  if [[ -f "$STATE_DIR/focus_mode" ]]; then
+    local before; before="$(wc -l < "$batch" | tr -d ' ')"
+    python3 "$SCRIPT_DIR/../tools/policy_filter.py" focus < "$batch" > "$tmpd/focus.txt" 2>/dev/null \
+      && cat "$tmpd/focus.txt" > "$batch" || : > "$batch"
+    log "focus: kept $(wc -l < "$batch" | tr -d ' ')/$before host(s) of the focused programs"
+  fi
+
   local count; count="$(wc -l < "$batch" | tr -d ' ')"
   log "Processing $batch_name ($count hosts) threads=$HTTPX_THREADS rate=$HTTPX_RATE timeout=${HTTPX_MAX_RUNTIME}s"
 
