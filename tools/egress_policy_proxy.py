@@ -34,9 +34,21 @@ from mitmproxy import http, tls
 BASE = Path(os.environ.get("RECON_BASE", os.path.expanduser("~/recon")))
 REPO = Path(os.environ.get("RECON_REPO", os.path.expanduser("~/recon-ctl")))
 POLICY = BASE / "state" / "program_policy.json"
-HOSTMAP = BASE / "state" / "egress_host_program.json"
-STATS = BASE / "state" / "egress_policy_stats.json"
+# v4 (2026-12-18): a second instance runs in front of the engine's sandbox. Its own state files
+# (EGRESS_INSTANCE suffix) so two proxies never clobber each other's host map and stats.
+_SFX = f".{os.environ['EGRESS_INSTANCE']}" if os.environ.get("EGRESS_INSTANCE") else ""
+HOSTMAP = BASE / "state" / f"egress_host_program{_SFX}.json"
+STATS = BASE / "state" / f"egress_policy_stats{_SFX}.json"
 SCOPE = REPO / "scripts" / "recon_scope_check.sh"
+# STRICT (sandbox instance): an out-of-scope host is refused, not tunnelled, so an agent can
+# reach only in-scope assets of focused programs, our own APIs and OAST collectors. RECORD:
+# every in-scope request and response is written to v4/flows/<day>.jsonl with the task id the
+# sandbox puts in its proxy credentials, so a finding can cite the exact traffic behind it.
+STRICT = os.environ.get("EGRESS_STRICT") == "1"
+RECORD = os.environ.get("EGRESS_RECORD") == "1"
+FLOWS = BASE / "v4" / "flows"
+BODY_CAP = 262144
+REDACT = {"authorization", "cookie", "set-cookie", "proxy-authorization", "x-api-key"}
 DEFAULT_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
               "(KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36")
 DEFAULT_TAG = "bug-bounty-eldoktor1"
@@ -74,6 +86,7 @@ class EgressPolicy:
         self.buckets: dict[str, list[float]] = {}   # host -> [tokens, last_ts]
         self.locks: dict[str, asyncio.Lock] = {}
         self.lookup_lock = asyncio.Lock()
+        self.tasks: dict[str, str] = {}   # client connection id -> engine task (proxy username)
         self.stats: dict[str, dict[str, int]] = {}
         self.stats_ts = time.time()
         try:
@@ -166,17 +179,32 @@ class EgressPolicy:
         samples.setdefault(key, host)
         return True
 
+    def _task(self, flow: http.HTTPFlow) -> str:
+        """The engine task behind a request: the username of the sandbox's proxy credentials
+        (HTTPS_PROXY=http://<task>:x@proxy). mitmproxy's proxyauth (run with proxyauth=any)
+        strips the header and keeps (user, password) in flow.metadata, per connection."""
+        cred = flow.metadata.get("proxyauth")
+        if cred and cred[0]:
+            self.tasks[flow.client_conn.id] = str(cred[0])[:80]
+        return self.tasks.get(flow.client_conn.id, "")
+
     async def http_connect(self, flow: http.HTTPFlow) -> None:
         """Refuse an off-focus HTTPS host at CONNECT, so no tunnel and no TLS ever opens: the tool
-        sees a proxy error, not a target response it could record as a live host."""
+        sees a proxy error, not a target response it could record as a live host. In STRICT mode
+        an out-of-scope host is refused the same way."""
+        self._task(flow)
         host = (flow.request.pretty_host or "").lower().rstrip(".")
-        if not host or _own(host) or not focus.enabled():
+        if not host or _own(host) or not (focus.enabled() or STRICT):
             return
         try:
             key = await self._program(host)
         except Exception:  # noqa: BLE001
             return  # the request hook refuses failed lookups
-        if self._off_focus(key, host):
+        if STRICT and not key:
+            self._count("_strict_refused", "refused")
+            flow.response = http.Response.make(403, b"egress-policy: host not in scope (strict)",
+                                               {"Content-Type": "text/plain"})
+        elif self._off_focus(key, host):
             flow.response = http.Response.make(403, b"egress-policy: program not in focus",
                                                {"Content-Type": "text/plain"})
 
@@ -208,7 +236,13 @@ class EgressPolicy:
                 503, f"egress-policy: scope lookup failed for {host}: {e}".encode(),
                 {"Content-Type": "text/plain"})
             return
+        task = self._task(flow)
+        flow.request.headers.pop("Proxy-Authorization", None)  # never forwarded to a target
         if not key:
+            if STRICT:
+                self._count("_strict_refused", "refused")
+                flow.kill()
+                return
             self._count("_out_of_scope", "passed")
             return
         if self._off_focus(key, host):
@@ -223,7 +257,39 @@ class EgressPolicy:
         for name, value in (rules.get("headers") or {}).items():
             flow.request.headers[name] = value
         await self._pace(host, float(rules.get("rps") or 1.0))
+        flow.metadata["v4"] = {"program": key, "task": task}
         self._count(key, "tagged")
+
+    def response(self, flow: http.HTTPFlow) -> None:
+        """RECORD: one JSON line per in-scope exchange, as it went to the target (tag included),
+        secrets in headers redacted, bodies capped. The flow id is the evidence reference."""
+        meta = flow.metadata.get("v4")
+        if not RECORD or not meta or flow.response is None:
+            return
+
+        def _hdrs(h) -> dict:
+            return {k: ("<redacted>" if k.lower() in REDACT else v) for k, v in h.items(multi=False)}
+
+        def _body(m) -> tuple[str, bool]:
+            raw = m.get_content(strict=False) or b""
+            return raw[:BODY_CAP].decode("utf-8", "replace"), len(raw) > BODY_CAP
+
+        try:
+            req_body, req_cut = _body(flow.request)
+            resp_body, resp_cut = _body(flow.response)
+            rec = {
+                "id": flow.id, "ts": round(flow.request.timestamp_start, 3), "task": meta["task"],
+                "program": meta["program"], "method": flow.request.method, "url": flow.request.pretty_url,
+                "req_headers": _hdrs(flow.request.headers), "req_body": req_body, "req_truncated": req_cut,
+                "status": flow.response.status_code, "resp_headers": _hdrs(flow.response.headers),
+                "resp_body": resp_body, "resp_truncated": resp_cut,
+            }
+            FLOWS.mkdir(parents=True, exist_ok=True)
+            day = time.strftime("%Y-%m-%d", time.gmtime())
+            with (FLOWS / f"{day}.jsonl").open("a", encoding="utf-8") as f:
+                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        except Exception:  # noqa: BLE001  recording must never break the traffic it records
+            self._count("_record_failed", "errors")
 
 
 addons = [EgressPolicy()]

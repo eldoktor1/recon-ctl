@@ -1,6 +1,30 @@
 # recon-ctl v4: an active engine, and a program module that runs on it
 
-Status: DRAFT for operator approval, 2026-12-02. Nothing here is built yet.
+Status: building (operator 2026-12-18: "consolidate your list and the researchers list and start
+building"). The original phase plan below is merged with the Researcher's brief
+(`docs/research/pipeline-improvements_2026-12-18.md`) into one build order.
+
+## Consolidated build order (2026-12-18)
+
+Why authenticated work moved to the front: 333 findings minted, 3 ever real (June), 0 real and 0
+reported in 188 days. The August gates stopped the false positives, but unauthenticated breadth has
+not produced a payable bug since. The only reports that never came back duplicate were cross-account
+tests with two owned accounts (SEEK). The hackbot that reported 77 accepted bugs in 5 months says its
+biggest jump came from staying logged in through a real browser.
+
+| # | Build | From | Done when |
+|---|---|---|---|
+| 1 | Recording + strict egress proxy | v4 phase 1 | every in-scope request a task sends is recorded with its task id; the sandbox instance refuses out-of-scope hosts |
+| 2 | Session broker: live A/B sessions per program from the debug Brave, header names only in any log | brief P2 | `session(program, "A"/"B")` returns live auth headers; expiry flagged for the operator |
+| 3 | Live hunt co-pilot over Burp: watcher builds a per-program object/id map from proxy history, ranks authz candidates in a recon-ui panel, one-click A/B replay with diff and verdict, sibling probes after a confirmed swap | brief P1 | candidates appear within 10 s of the operator's click; every swap logged with both responses |
+| 4 | A/B swap lane, unattended on flagged programs (per-program flag file, default off; GET/HEAD; only ids seen in A's own traffic; proxy-paced) | brief P3 | an overnight run on a flagged program produces logged swaps and nothing else |
+| 5 | Per-class validators (IDOR: A's object to B, differs from B's own; auth bypass; XSS; SQLi; OOB) + weekly funnel report per lane (mints, real, accepted, paid) | brief P5, v4 phase 3 | every mint passes a validator; the funnel report exists |
+| 6 | Deep-target engine: looping planner/worker per committed target in the sandbox, richness judge that keeps digging or cuts, reasoning stream in recon-ui | brief P4 + P6, v4 phase 2 | a target task runs, streams its steps, and is cut or kept by the judge |
+| 7 | Program module v2 on the engine (one folder per program, needs-you queue, coverage from executed tests) | v4 phase 4 | Infomaniak and TeamViewer run as engine tasks |
+| 8 | Rebalance by yield (0-real lanes to low cadence) + Google API key to Firebase signup chain, then delete dead lanes | brief P7, v4 phase 6 | budget follows yield; dead lanes removed |
+
+The always-on scheduler (old phase 5) folds into 6: the scheduler is the orchestrator picking
+targets. First real user of 2 and 3: the live TeamViewer hunt (Burp project `teamviewer`).
 
 ## TL;DR
 
