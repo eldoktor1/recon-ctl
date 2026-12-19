@@ -747,6 +747,15 @@ run_ai_vision() { [[ -f "$AI_VISION_SCRIPT" ]] && bash "$AI_VISION_SCRIPT" >>"$L
 JSINTEL_SCRIPT="${JSINTEL_SCRIPT:-$(script_path recon_jsintel.sh)}"
 JSINTEL_INTERVAL="${JSINTEL_INTERVAL:-3600}"
 run_jsintel() { [[ -f "$JSINTEL_SCRIPT" ]] && bash "$JSINTEL_SCRIPT" >>"$LOG_FILE" 2>&1 || true; }
+# js_watch — jsintel mines a host once; this re-checks its JS on a cadence (conditional GETs, content-
+# hashed bundles never re-fetched) and a route that APPEARS goes to endpoints.jsonl with new_since and
+# to the ai-hunter's priority queue. First look = silent baseline (transition rule).
+JSWATCH_INTERVAL="${JSWATCH_INTERVAL:-3600}"
+JSWATCH_SCRIPT="${JSWATCH_SCRIPT:-$SCRIPT_DIR/../tools/js_watch.py}"
+run_jswatch() {
+  [[ -f "$STATE_DIR/vpn_down" ]] && return 0
+  [[ -f "$JSWATCH_SCRIPT" ]] && timeout 3300 python3 "$JSWATCH_SCRIPT" cycle >>"$LOG_DIR/jswatch.log" 2>&1 || true
+}
 # recon_briefing — the 6:30pm "TONIGHT" worklist (IDOR leads to test + findings to submit).
 BRIEFING_SCRIPT="${BRIEFING_SCRIPT:-$(script_path recon_briefing.sh)}"
 BRIEFING_INTERVAL="${BRIEFING_INTERVAL:-3600}"
@@ -1283,6 +1292,7 @@ VALIDATE_FAST_SLEEP="${VALIDATE_FAST_SLEEP:-120}"
   supervise_loop "xss-confirm"    "XSS_CONFIRM_INTERVAL"   run_xss_confirm    &
   supervise_loop "param-confirm"  "PARAM_CONFIRM_INTERVAL" run_param_confirm  &
   supervise_loop "jsintel"        "JSINTEL_INTERVAL"       run_jsintel        &
+  supervise_loop "jswatch"        "JSWATCH_INTERVAL"       run_jswatch        &
   supervise_loop "nday"           "NDAY_INTERVAL"          run_nday           &
   supervise_loop "ghleaks"        "GHLEAKS_INTERVAL"       run_ghleaks        &
   supervise_loop "buckets"        "BUCKETS_INTERVAL"       run_buckets        &

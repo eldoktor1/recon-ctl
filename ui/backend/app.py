@@ -23,7 +23,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket, WebSock
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import (actions, claude_console, config, daemon, engine_v4, es, files, findings, safety, swap, workspace,
+from . import (actions, claude_console, config, daemon, engine_v4, es, files, findings, jswatch, safety, swap, workspace,
                worklist)
 from .runner import run_observability, run_recon, run_state
 from .tasks import LANES, manager
@@ -755,6 +755,12 @@ async def api_swap_action(key: str, action: str, body: dict = Depends(safety.req
     except ValueError as e:
         raise HTTPException(400, str(e))
     raise HTTPException(404, "unknown action")
+
+
+# ---- JS change watcher (tools/js_watch.py) --------------------------------------------------
+@app.get("/api/jswatch")
+async def api_jswatch(days: int = 14):
+    return await asyncio.to_thread(jswatch.view, max(1, min(days, 90)))
 
 
 # ---- v4 deep-target engine (engine/v4) ------------------------------------------------------

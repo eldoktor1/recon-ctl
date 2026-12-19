@@ -50,6 +50,9 @@ SCOPE_CHECK="${SCOPE_CHECK:-$SCRIPT_DIR/recon_scope_check.sh}"
 STATE_PY="${STATE_PY:-$REPO_DIR/engine/state.py}"
 V3_DB="${V3_DB:-$BASE_DIR/v3/findings.db}"
 SEEN="${HUNTER_SEEN:-$STATE_DIR/hunter_seen.txt}"        # sliding window of hunted hosts
+# Hosts whose JS just shipped new routes (tools/js_watch.py): hunted FIRST, even if hunted before
+# or in the dup sea, because the new code is the least-tested surface there is. Consumed on hunt.
+PRIORITY="${HUNTER_PRIORITY:-$STATE_DIR/hunter_priority.txt}"
 KILL_FILE="$STATE_DIR/kill/v2_ai_hunter"
 BRIEF_DIR="${BRIEF_DIR:-$BASE_DIR/briefings}"
 CLAUDE_BIN="${CLAUDE_BIN:-$HOME/.local/bin/claude}"; [[ -x "$CLAUDE_BIN" ]] || CLAUDE_BIN="$(command -v claude 2>/dev/null || echo '')"
@@ -358,8 +361,21 @@ hard_skip() {  # hard_skip <host> -> rc 0 if the host must not be hunted at all
   return 1
 }
 
+priority_hosts() {  # hosts js_watch queued, oldest first, each once, marked with a leading '!'
+  [[ -s "$PRIORITY" ]] || return 0
+  cut -f1 "$PRIORITY" 2>/dev/null | awk 'NF && !s[$0]++ { print "!" $0 }'
+}
+
+consume_priority() {  # consume_priority <host>: drop it from the queue once it is being hunted
+  [[ -s "$PRIORITY" ]] || return 0
+  ( flock -x 8
+    awk -F'\t' -v h="$1" '$1 != h' "$PRIORITY" > "$PRIORITY.tmp" && mv "$PRIORITY.tmp" "$PRIORITY"
+  ) 8>>"$PRIORITY"
+}
+
 pick_targets() {  # pick_targets <n> -> up to n huntable hosts, best-ranked first
-  local want="${1:-1}" h n=0
+  local want="${1:-1}" h n=0 pri
+  declare -A got=()
   local killed_file; killed_file="$(mktemp)"
   # worked-and-killed hosts (host_notes verdict=dead per tools/note_verdict.py) — never re-serve
   # them (fixes the DIG card re-carrying killed hosts like charts.etoro; open/armed hosts survive).
@@ -367,14 +383,16 @@ pick_targets() {  # pick_targets <n> -> up to n huntable hosts, best-ranked firs
   while read -r h; do
     [[ -z "$h" ]] && continue
     [[ "$n" -ge "$want" ]] && break
-    grep -qxF "$h" "$SEEN" 2>/dev/null && continue
-    hard_skip "$h" && { printf '%s\n' "$h" >> "$SEEN"; continue; }   # internal/tenant: never hunt
-    grep -qxF "$h" "$killed_file" 2>/dev/null && { printf '%s\n' "$h" >> "$SEEN"; continue; }  # skip worked-dead
-    in_scope_pays "$h" || continue
-    dup_sea "$h" && continue                                   # skip the mainstream dup sea (no SEEN mark — fresh/worth can flip)
+    pri=0; [[ "$h" == !* ]] && { pri=1; h="${h#!}"; }
+    [[ -n "${got[$h]:-}" ]] && continue
+    [[ "$pri" -eq 0 ]] && grep -qxF "$h" "$SEEN" 2>/dev/null && continue
+    hard_skip "$h" && { printf '%s\n' "$h" >> "$SEEN"; consume_priority "$h"; continue; }   # internal/tenant: never hunt
+    grep -qxF "$h" "$killed_file" 2>/dev/null && { printf '%s\n' "$h" >> "$SEEN"; consume_priority "$h"; continue; }  # skip worked-dead
+    in_scope_pays "$h" || { [[ "$pri" -eq 1 ]] && consume_priority "$h"; continue; }
+    [[ "$pri" -eq 0 ]] && dup_sea "$h" && continue             # skip the mainstream dup sea (no SEEN mark — fresh/worth can flip); new code is exempt
     probe_gate "$h" >/dev/null || continue                     # cooled/paused: not huntable NOW (no SEEN mark — retried once it lapses)
-    printf '%s\n' "$h"; n=$((n+1))
-  done < <(rank_targets)
+    got[$h]=1; printf '%s\n' "$h"; n=$((n+1))
+  done < <(priority_hosts; rank_targets)
   rm -f "$killed_file"
   [[ "$n" -ge 1 ]]
 }
@@ -387,7 +405,14 @@ hunt_host() {
   log "🎯 hunting $host (program=$program)"
 
   # gather the already-collected surface (free; no target traffic)
-  endpoints="$(jq -r --arg h "$host" 'select(.host==$h) | .endpoint // empty' "$ENDPOINTS" 2>/dev/null | awk 'NF && !s[$0]++' | head -n "$HUNTER_EP_CAP")"
+  consume_priority "$host"
+  # Routes js_watch saw APPEAR come first, so the cap never cuts the newest code off.
+  endpoints="$(jq -r --arg h "$host" 'select(.host==$h) | [(.new_since // ""), (.endpoint // "")] | @tsv' "$ENDPOINTS" 2>/dev/null \
+    | sort -t$'\t' -k1,1r | cut -f2- | awk 'NF && !s[$0]++' | head -n "$HUNTER_EP_CAP")"
+  local new_eps
+  new_eps="$(jq -r --arg h "$host" --arg since "$(date -u -d '-14 days' +%Y-%m-%dT%H:%M:%SZ)" \
+    'select(.host==$h and (.new_since // "") > $since) | "\(.new_since)  \(.endpoint)"' "$ENDPOINTS" 2>/dev/null \
+    | awk 'NF && !s[$0]++' | tail -n 60)"
   ctx="$(host_ctx "$host")"
   local nep; nep="$(printf '%s\n' "$endpoints" | grep -c . || true)"
   [[ "${nep:-0}" -ge 1 ]] || { log "  no endpoints for $host — skip"; return 0; }
@@ -431,6 +456,13 @@ ${meta_brief}
 
 ALREADY-COLLECTED ENDPOINT SURFACE (from JS mining of this host):
 $(printf '%s\n' "$endpoints")
+${new_eps:+
+=== NEW SINCE OUR FIRST PASS (routes that APPEARED in the JS of this host after we first mined it, with
+the time we first saw each: code shipped recently, the least-tested surface on the host. Look here
+FIRST, and say in the app-model what the new code adds) ===
+${new_eps}
+=== end new ===
+}
 
 Do VARIANT-ANALYSIS-style reasoning (not open-ended): (1) build a concise app-model — the API surface,
 the auth/tenancy model, object types & ID schemes, roles, tech stack, and business flows you can infer; then

@@ -116,6 +116,8 @@ export default function CommandCenter() {
         <WorklistWidget onHost={setHost} />
       </div>
 
+      <NewCodeWidget onHost={setHost} />
+
       {host && <HostDrawer host={host} onClose={() => setHost(null)} />}
     </div>
   );
@@ -151,6 +153,54 @@ function WorklistWidget({ onHost }: { onHost: (h: string) => void }) {
               +{items.length - shown.length} more · open the worklist →
             </Link>
           )}
+        </div>
+      )}
+    </Panel>
+  );
+}
+
+// Routes that APPEARED in a watched host's JS since our first pass (tools/js_watch.py). New code is
+// the least-tested surface on a target; these hosts go to the ai-hunter first.
+interface JsWatch {
+  daily: { day: string; new_routes: number; hosts: number; changed_files: number; checked: number }[];
+  watched_hosts: number;
+  recent: { host: string; route: string; program: string; source_url: string | null; new_since: number }[];
+}
+
+function NewCodeWidget({ onHost }: { onHost: (h: string) => void }) {
+  const { data } = useFetch<JsWatch>("/api/jswatch?days=14");
+  if (!data) return null;
+  const max = Math.max(1, ...data.daily.map((d) => d.new_routes));
+  const today = data.daily[0]?.day === new Date().toISOString().slice(0, 10) ? data.daily[0] : null;
+  const byHost: Record<string, JsWatch["recent"]> = {};
+  for (const r of data.recent) (byHost[r.host] ||= []).push(r);
+  const hosts = Object.entries(byHost).slice(0, 12);
+  return (
+    <Panel title="New code (JS changes)"
+      right={<span className="text-[10px] text-[var(--color-ink-faint)]">{data.watched_hosts} hosts watched · today {today?.new_routes ?? 0} new route(s)</span>}>
+      {data.daily.length === 0 ? <Empty hint="first look at each host is a silent baseline">no changes seen yet</Empty> : (
+        <div className="space-y-3">
+          <div className="flex h-12 items-end gap-1">
+            {[...data.daily].reverse().map((d) => (
+              <div key={d.day} title={`${d.day}: ${d.new_routes} new route(s) on ${d.hosts} host(s), ${d.checked} checked`}
+                className="flex-1 rounded-sm bg-[var(--color-accent)]"
+                style={{ height: `${Math.max(4, (d.new_routes / max) * 100)}%`, opacity: d.new_routes ? 0.85 : 0.2 }} />
+            ))}
+          </div>
+          <div className="max-h-80 space-y-2 overflow-auto">
+            {hosts.map(([h, rs]) => (
+              <div key={h} className="rounded-md px-2 py-1 hover:bg-[var(--color-panel-2)]">
+                <div className="flex items-center gap-2">
+                  <button onClick={() => onHost(h)} className="mono truncate text-xs text-[var(--color-ink)] hover:text-[var(--color-accent)]">{h}</button>
+                  <span className="text-[11px] text-[var(--color-ink-faint)]">{rs[0].program}</span>
+                  <span className="ml-auto text-[11px] text-[var(--color-ink-faint)]">{rs.length} new · {fmtAgo(rs[0].new_since)}</span>
+                </div>
+                <div className="mono mt-0.5 truncate text-[11px] text-[var(--color-ink-dim)]" title={rs.map((r) => r.route).join("\n")}>
+                  {rs.slice(0, 4).map((r) => r.route).join("  ·  ")}
+                </div>
+              </div>
+            ))}
+          </div>
         </div>
       )}
     </Panel>
