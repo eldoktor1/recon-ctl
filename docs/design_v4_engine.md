@@ -56,6 +56,27 @@ Item 6 first slice built, not yet proven on a live target:
   candidates and the stream now carry redacted secrets only (`impact.redact_text`).
 - Next: first live on-demand task on a committed program, then always-on picks from the fresh feed.
 
+Item 7 first slice built 2026-12-18 (program module on the engine):
+- Each program workspace has an "Engine" tab: run a task on one of its hosts or on an open
+  follow-up (the lead becomes the goal), a Needs-you queue, its tasks, and WSTG coverage.
+- The planner reads the workspace's STRIDE threats and hand-worked WSTG rows, and tags every test
+  with a WSTG id. Coverage is computed from the proxy's recorded traffic per test (the sandbox's
+  proxy username is `<task>.<intent>`), so a row counts only when requests were actually sent,
+  and on the hosts they reached.
+- Needs you: a worker's ask is answered in the tab (or on the Engine page). The answer becomes an
+  `operator` fact the planner reads first and the task is queued again with two more rounds.
+- Every task is bound in the strict proxy to its ONE program (`v4/run/tasks/<task>.json`), with a
+  request cap. Unbound, wrong-program and over-cap requests are refused (unit-tested in-process).
+- Programs whose rules ban scanners (Infomaniak, TeamViewer: "no automated scanners or tools that
+  generate large amount of network traffic", "limit yourself about requests per second") run
+  MANUAL tasks, operator-started only: scanners and fuzzers deleted from the sandbox before the
+  first command, the program's 1 req/s pace, at most `V4_MANUAL_REQS` (600) requests per task.
+  Always-on never runs there.
+- Workers stay unauthenticated: account steps come back as asks (the A/B swap tab covers authed
+  IDOR). A task left `running` by a restart is failed after 15 min so it cannot block the queue.
+- Not yet run end to end on the lab with a workspace (the auto-mode classifier blocked the lab
+  proxy setup); the first Infomaniak task is the live check.
+
 The always-on scheduler (old phase 5) folds into 6: the scheduler is the orchestrator picking
 targets. First real user of 2 and 3: the live TeamViewer hunt (Burp project `teamviewer`).
 

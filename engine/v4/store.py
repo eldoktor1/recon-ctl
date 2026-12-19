@@ -40,13 +40,30 @@ CREATE INDEX IF NOT EXISTS i_intents_task ON intents(task_id);
 CREATE INDEX IF NOT EXISTS i_facts_task ON facts(task_id);
 CREATE INDEX IF NOT EXISTS i_cand_task ON candidates(task_id);
 """
+# Columns added for the program module (item 7). Older engine.db files gain them on first connect.
+MIGRATE = {
+    "tasks": {"workspace": "TEXT", "lead": "TEXT", "profile": "TEXT",
+              "max_rounds": "INTEGER", "max_workers": "INTEGER"},
+    "intents": {"wstg": "TEXT", "hosts": "TEXT", "reqs": "INTEGER"},
+    "asks": {"answer": "TEXT", "answered_at": "REAL"},
+}
+_migrated = False
 
 
 def connect() -> sqlite3.Connection:
     DB.parent.mkdir(parents=True, exist_ok=True)
     c = sqlite3.connect(str(DB), timeout=30)
     c.row_factory = sqlite3.Row
-    c.executescript(SCHEMA)
+    global _migrated
+    if not _migrated:
+        c.executescript(SCHEMA)
+        for table, cols in MIGRATE.items():
+            have = {r[1] for r in c.execute(f"PRAGMA table_info({table})")}
+            for col, typ in cols.items():
+                if col not in have:
+                    c.execute(f"ALTER TABLE {table} ADD COLUMN {col} {typ}")
+        c.commit()
+        _migrated = True
     return c
 
 
@@ -83,14 +100,16 @@ def read_stream(tid: str, after: int = 0, limit: int = 500) -> list[dict]:
     return out
 
 
-def new_task(program: str, target: str, goal: str, mode: str = "on-demand") -> str:
+def new_task(program: str, target: str, goal: str, mode: str = "on-demand",
+             workspace: str | None = None, lead: str | None = None) -> str:
     tid = time.strftime("%Y%m%d") + "-" + uuid.uuid4().hex[:6]
     now = time.time()
     with connect() as c:
-        c.execute("INSERT INTO tasks(id, program, target, goal, mode, created_at, updated_at) VALUES (?,?,?,?,?,?,?)",
-                  (tid, program, target, goal, mode, now, now))
+        c.execute("INSERT INTO tasks(id, program, target, goal, mode, workspace, lead, created_at, updated_at) "
+                  "VALUES (?,?,?,?,?,?,?,?,?)", (tid, program, target, goal, mode, workspace, lead, now, now))
     task_dir(tid)
-    stream(tid, "status", status="queued", program=program, target=target, goal=goal, mode=mode)
+    stream(tid, "status", status="queued", program=program, target=target, goal=goal, mode=mode,
+           workspace=workspace, lead=lead)
     return tid
 
 
@@ -107,9 +126,13 @@ def get_task(tid: str) -> dict | None:
     return dict(r) if r else None
 
 
-def list_tasks(limit: int = 100) -> list[dict]:
+def list_tasks(limit: int = 100, workspace: str | None = None) -> list[dict]:
     with connect() as c:
-        rows = c.execute("SELECT * FROM tasks ORDER BY created_at DESC LIMIT ?", (limit,)).fetchall()
+        if workspace:
+            rows = c.execute("SELECT * FROM tasks WHERE workspace=? ORDER BY created_at DESC LIMIT ?",
+                             (workspace, limit)).fetchall()
+        else:
+            rows = c.execute("SELECT * FROM tasks ORDER BY created_at DESC LIMIT ?", (limit,)).fetchall()
         out = []
         for r in rows:
             d = dict(r)
@@ -121,15 +144,24 @@ def list_tasks(limit: int = 100) -> list[dict]:
 
 def add_intent(tid: str, rnd: int, it: dict) -> int:
     with connect() as c:
-        cur = c.execute("INSERT INTO intents(task_id, round, title, why, klass, plan, created_at) VALUES (?,?,?,?,?,?,?)",
+        cur = c.execute("INSERT INTO intents(task_id, round, title, why, klass, plan, wstg, created_at) VALUES (?,?,?,?,?,?,?,?)",
                         (tid, rnd, str(it.get("title", ""))[:300], str(it.get("why", ""))[:1000],
-                         str(it.get("class", ""))[:60], str(it.get("plan", ""))[:3000], time.time()))
+                         str(it.get("class", ""))[:60], str(it.get("plan", ""))[:3000],
+                         wstg_id(it.get("wstg")), time.time()))
         return int(cur.lastrowid)
 
 
-def finish_intent(iid: int, status: str, summary: str) -> None:
+def wstg_id(v) -> str | None:
+    """'WSTG-ATHZ-02' from whatever the planner wrote ('wstg-athz-2', 'ATHZ-02 ...'), else None."""
+    import re
+    m = re.search(r"(?:WSTG-)?([A-Z]{4})-(\d{1,2})", str(v or "").upper())
+    return f"WSTG-{m.group(1)}-{int(m.group(2)):02d}" if m else None
+
+
+def finish_intent(iid: int, status: str, summary: str, hosts: list[str] | None = None, reqs: int | None = None) -> None:
     with connect() as c:
-        c.execute("UPDATE intents SET status=?, summary=?, done_at=? WHERE id=?", (status, summary[:4000], time.time(), iid))
+        c.execute("UPDATE intents SET status=?, summary=?, done_at=?, hosts=?, reqs=? WHERE id=?",
+                  (status, summary[:4000], time.time(), json.dumps(hosts or []), reqs or 0, iid))
 
 
 def add_fact(tid: str, iid: int | None, kind: str, key: str, value: str) -> bool:
@@ -178,12 +210,73 @@ def add_ask(tid: str, iid: int | None, text: str) -> None:
         c.execute("INSERT INTO asks(task_id, intent_id, text, created_at) VALUES (?,?,?,?)", (tid, iid, text[:2000], time.time()))
 
 
+def answer_ask(aid: int, answer: str | None) -> dict | None:
+    """The operator answers (or, with None, dismisses) one ask. An answer becomes an 'operator'
+    fact the planner reads, and a task that stopped to wait is queued again with two more rounds."""
+    with connect() as c:
+        a = c.execute("SELECT * FROM asks WHERE id=?", (aid,)).fetchone()
+        if not a or a["status"] != "open":
+            return None
+        now = time.time()
+        c.execute("UPDATE asks SET status=?, answer=?, answered_at=? WHERE id=?",
+                  ("answered" if answer else "dismissed", (answer or "")[:2000], now, aid))
+        t = c.execute("SELECT * FROM tasks WHERE id=?", (a["task_id"],)).fetchone()
+    tid = a["task_id"]
+    if not answer:
+        stream(tid, "ask-dismissed", ask=aid)
+        return {"task": tid, "resumed": False}
+    add_fact(tid, a["intent_id"], "operator", f"answer to: {a['text'][:300]}", answer)
+    stream(tid, "answer", ask=aid, text=answer[:1000])
+    resumed = t["status"] in ("needs-you", "done", "cut")
+    if resumed:
+        update_task(tid, status="queued", note="resumed with the operator's answer",
+                    max_rounds=max(t["max_rounds"] or int(os.environ.get("V4_MAX_ROUNDS", "6")), t["rounds"] + 2),
+                    max_workers=max(t["max_workers"] or int(os.environ.get("V4_MAX_WORKERS", "14")), t["workers"] + 4))
+        stream(tid, "status", status="queued", note="resumed with the operator's answer")
+    return {"task": tid, "resumed": resumed}
+
+
+def open_asks(workspace: str) -> list[dict]:
+    with connect() as c:
+        return [dict(r) for r in c.execute(
+            "SELECT a.id, a.task_id, a.intent_id, a.text, a.created_at, t.target, t.status AS task_status "
+            "FROM asks a JOIN tasks t ON t.id=a.task_id WHERE t.workspace=? AND a.status='open' ORDER BY a.id",
+            (workspace,))]
+
+
+def coverage(workspace: str) -> list[dict]:
+    """WSTG coverage from what the engine actually ran: an intent tagged with a WSTG id that sent
+    at least one request recorded by the proxy, on the hosts that traffic reached."""
+    out: dict[str, dict] = {}
+    with connect() as c:
+        rows = c.execute(
+            "SELECT i.id, i.task_id, i.title, i.wstg, i.hosts, i.reqs, i.done_at FROM intents i "
+            "JOIN tasks t ON t.id=i.task_id WHERE t.workspace=? AND i.wstg IS NOT NULL AND i.status='done' "
+            "AND COALESCE(i.reqs,0)>0 ORDER BY i.id", (workspace,)).fetchall()
+        found = {r[0] for r in c.execute(
+            "SELECT intent_id FROM candidates WHERE task_id IN (SELECT id FROM tasks WHERE workspace=?) "
+            "AND finding_id IS NOT NULL", (workspace,))}
+    for r in rows:
+        row = out.setdefault(r["wstg"], {"wstg": r["wstg"], "tests": 0, "reqs": 0, "hosts": [],
+                                         "findings": 0, "last": 0, "titles": []})
+        row["tests"] += 1
+        row["reqs"] += r["reqs"] or 0
+        row["findings"] += 1 if r["id"] in found else 0
+        row["last"] = max(row["last"], r["done_at"] or 0)
+        for h in json.loads(r["hosts"] or "[]"):
+            if h not in row["hosts"]:
+                row["hosts"].append(h)
+        if len(row["titles"]) < 5:
+            row["titles"].append({"task": r["task_id"], "intent": r["id"], "title": r["title"]})
+    return sorted(out.values(), key=lambda x: x["wstg"])
+
+
 def snapshot(tid: str) -> dict:
     """Everything the planner needs (and recon-ui shows) for one task."""
     with connect() as c:
         t = c.execute("SELECT * FROM tasks WHERE id=?", (tid,)).fetchone()
-        intents = [dict(r) for r in c.execute("SELECT id, round, title, klass, status, summary FROM intents WHERE task_id=? ORDER BY id", (tid,))]
+        intents = [dict(r) for r in c.execute("SELECT id, round, title, klass, wstg, status, summary, hosts, reqs FROM intents WHERE task_id=? ORDER BY id", (tid,))]
         facts = [dict(r) for r in c.execute("SELECT kind, key, value FROM facts WHERE task_id=? ORDER BY id DESC LIMIT 120", (tid,))]
         cands = [dict(r) for r in c.execute("SELECT id, klass, url, method, claim, status, verdict, finding_id FROM candidates WHERE task_id=? ORDER BY id", (tid,))]
-        asks = [dict(r) for r in c.execute("SELECT id, text, status FROM asks WHERE task_id=? ORDER BY id", (tid,))]
+        asks = [dict(r) for r in c.execute("SELECT id, text, status, answer FROM asks WHERE task_id=? ORDER BY id", (tid,))]
     return {"task": dict(t) if t else None, "intents": intents, "facts": facts, "candidates": cands, "asks": asks}

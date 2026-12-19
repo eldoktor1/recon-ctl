@@ -25,6 +25,7 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import json
+import re
 import os
 import socket
 import subprocess
@@ -49,6 +50,12 @@ SCOPE = REPO / "scripts" / "recon_scope_check.sh"
 STRICT = os.environ.get("EGRESS_STRICT") == "1"
 RECORD = os.environ.get("EGRESS_RECORD") == "1"
 FLOWS = BASE / "v4" / "flows"
+# STRICT: every engine task is bound to ONE program by v4/run/tasks/<task>.json, written by the
+# engine before its sandbox starts: {"program": "<platform>:<handle>" (or "*" for a lab), "cap":
+# <requests or null>}. A bound task reaches only that program's hosts (focus does not apply: the
+# operator committed to it) and stops at its cap with a 429. A request with no binding is refused:
+# the sandbox picks its own proxy username, so an unknown one must not fall through to anything.
+BINDINGS = BASE / "v4" / "run" / "tasks"
 BODY_CAP = 262144
 REDACT = {"authorization", "cookie", "set-cookie", "proxy-authorization", "x-api-key"}
 # EGRESS_METHODS (engine instance): the only HTTP methods an in-scope request may use, e.g.
@@ -102,6 +109,7 @@ class EgressPolicy:
         self.locks: dict[str, asyncio.Lock] = {}
         self.lookup_lock = asyncio.Lock()
         self.tasks: dict[str, str] = {}   # client connection id -> engine task (proxy username)
+        self.task_reqs: dict[str, int] = {}  # engine task -> requests sent (STRICT cap)
         self.stats: dict[str, dict[str, int]] = {}
         self.stats_ts = time.time()
         try:
@@ -203,6 +211,30 @@ class EgressPolicy:
             self.tasks[flow.client_conn.id] = str(cred[0])[:80]
         return self.tasks.get(flow.client_conn.id, "")
 
+    @staticmethod
+    def _binding(task: str) -> dict | None:
+        """The program an engine task is bound to (STRICT). The username is '<task>' or
+        '<task>.<intent>'; only the task part names the binding file."""
+        tid = re.sub(r"[^A-Za-z0-9-]", "", (task or "").split(".", 1)[0])[:40]
+        if not tid:
+            return None
+        try:
+            b = json.loads((BINDINGS / f"{tid}.json").read_text())
+            return b if isinstance(b, dict) and b.get("program") else None
+        except (OSError, ValueError):
+            return None
+
+    def _bound_refusal(self, task: str, key: str) -> str | None:
+        """STRICT: why this task may not reach this program, or None."""
+        b = self._binding(task)
+        if not b:
+            self._count("_unbound_refused", "refused")
+            return "no engine task bound to these credentials"
+        if b["program"] != "*" and key and key.lower() != str(b["program"]).lower():
+            self._count("_other_program_refused", "refused")
+            return "host belongs to another program than this task's"
+        return None
+
     async def http_connect(self, flow: http.HTTPFlow) -> None:
         """Refuse an off-focus HTTPS host at CONNECT, so no tunnel and no TLS ever opens: the tool
         sees a proxy error, not a target response it could record as a live host. In STRICT mode
@@ -219,6 +251,11 @@ class EgressPolicy:
             self._count("_strict_refused", "refused")
             flow.response = http.Response.make(403, b"egress-policy: host not in scope (strict)",
                                                {"Content-Type": "text/plain"})
+        elif STRICT:
+            why = self._bound_refusal(self._task(flow), key)
+            if why:
+                flow.response = http.Response.make(403, f"egress-policy: {why}".encode(),
+                                                   {"Content-Type": "text/plain"})
         elif self._off_focus(key, host):
             flow.response = http.Response.make(403, b"egress-policy: program not in focus",
                                                {"Content-Type": "text/plain"})
@@ -286,7 +323,23 @@ class EgressPolicy:
                 405, f"egress-policy: {flow.request.method} not allowed for engine tasks".encode(),
                 {"Content-Type": "text/plain"})
             return
-        if self._off_focus(key, host):
+        if STRICT:
+            why = self._bound_refusal(task, key)
+            if why:
+                flow.response = http.Response.make(403, f"egress-policy: {why}".encode(),
+                                                   {"Content-Type": "text/plain"})
+                return
+            tid = task.split(".", 1)[0]
+            cap = (self._binding(task) or {}).get("cap")
+            n = self.task_reqs.get(tid, 0) + 1
+            if cap and n > int(cap):
+                self._count("_task_cap_refused", "refused")
+                flow.response = http.Response.make(
+                    429, f"egress-policy: this task's request budget ({cap}) is spent".encode(),
+                    {"Content-Type": "text/plain"})
+                return
+            self.task_reqs[tid] = n
+        elif self._off_focus(key, host):
             flow.kill()  # plain-HTTP to an off-focus program: drop, never a fake response
             return
         rules = self._rules(key)

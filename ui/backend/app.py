@@ -785,6 +785,42 @@ async def api_engine_create(body: dict = Depends(safety.require_confirm)):
         raise HTTPException(400, str(e))
 
 
+@app.post("/api/engine/asks/{aid}/answer")
+async def api_engine_answer(aid: int, body: dict = Depends(safety.require_confirm)):
+    """Answer one ask from the Needs-you queue; the task that waited on it runs again."""
+    if not str(body.get("answer") or "").strip():
+        raise HTTPException(400, "answer text required")
+    try:
+        return await asyncio.to_thread(engine_v4.answer, aid, str(body["answer"])[:2000])
+    except ValueError as e:
+        raise HTTPException(404, str(e))
+
+
+@app.post("/api/engine/asks/{aid}/dismiss")
+async def api_engine_dismiss(aid: int, body: dict = Depends(safety.require_confirm)):
+    try:
+        return await asyncio.to_thread(engine_v4.answer, aid, None)
+    except ValueError as e:
+        raise HTTPException(404, str(e))
+
+
+@app.get("/api/workspaces/{key}/engine")
+async def api_workspace_engine(key: str):
+    try:
+        return await asyncio.to_thread(engine_v4.for_workspace, key)
+    except ValueError as e:
+        raise HTTPException(404, str(e))
+
+
+@app.post("/api/workspaces/{key}/engine/tasks")
+async def api_workspace_engine_create(key: str, body: dict = Depends(safety.require_confirm)):
+    try:
+        return engine_v4.create_for_workspace(key, str(body.get("target") or ""), str(body.get("goal") or ""),
+                                              str(body.get("lead") or "") or None)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
 @app.post("/api/engine/tasks/{tid}/stop")
 async def api_engine_stop(tid: str, body: dict = Depends(safety.require_confirm)):
     try:

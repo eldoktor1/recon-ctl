@@ -12,8 +12,15 @@ one tool: a command in the task's --network none sandbox) run each test. A candi
 finding only when a deterministic oracle checks the recorded traffic; otherwise it stays a lead.
 
 Gates, all in code: vpn_down absent; the v4 proxy up (strict, recording, no PUT/PATCH/DELETE);
-target in scope AND paying; the program's rules allow automated tools; per-task and per-day
-worker budgets. The model never sees a shell on this host.
+target in scope AND paying; the task bound in the proxy to its one program with a request cap;
+per-task and per-day worker budgets. Where the program's rules ban scanners, only an
+operator-started task runs, MANUAL: scanners deleted from its sandbox, paced to the program's
+rate, capped at V4_MANUAL_REQS requests. The model never sees a shell on this host.
+
+Program module (item 7): a task started from a recon-ui workspace carries the workspace key and
+the lead it chases; the planner reads the workspace's STRIDE model and worked WSTG rows, tags each
+test with a WSTG id, and coverage is computed from the proxy's recorded traffic per test. Asks go
+to the workspace's Needs-you queue; an answer resumes the task.
 """
 from __future__ import annotations
 
@@ -41,6 +48,12 @@ MAX_WORKERS_DAY = int(os.environ.get("V4_MAX_WORKERS_DAY", "60"))
 WORKER_TIMEOUT = int(os.environ.get("V4_WORKER_TIMEOUT", "1500"))
 THIN_ROUNDS = 2          # richness <= THIN for this many rounds in a row = cut
 THIN = 2
+# Request budget per task, enforced by the proxy (429 past it). Manual = a program whose rules ban
+# scanners or heavy traffic: an operator-started task there sends at most this many requests.
+MANUAL_REQS = int(os.environ.get("V4_MANUAL_REQS", "600"))
+FULL_REQS = int(os.environ.get("V4_TASK_REQS", "20000"))
+BINDINGS = store.V4 / "run" / "tasks"
+WORKSPACES = store.BASE / "workspaces"
 # Lab targets ("host:port", tests only, the same list the strict proxy lets through on loopback).
 LAB = {h.strip().lower() for h in os.environ.get("EGRESS_LAB_HOSTS", "").split(",") if h.strip()}
 
@@ -62,9 +75,10 @@ PLANNER_SCHEMA = json.dumps({
         "decision": {"type": "string", "enum": ["continue", "cut", "done"]},
         "rationale": {"type": "string"},
         "intents": {"type": "array", "maxItems": 3, "items": {
-            "type": "object", "additionalProperties": False, "required": ["title", "why", "class", "plan"],
+            "type": "object", "additionalProperties": False, "required": ["title", "why", "class", "plan", "wstg"],
             "properties": {"title": {"type": "string"}, "why": {"type": "string"},
-                           "class": {"type": "string"}, "plan": {"type": "string"}}}}}})
+                           "class": {"type": "string"}, "plan": {"type": "string"},
+                           "wstg": {"type": "string"}}}}}})
 
 WORKER_SCHEMA = json.dumps({
     "type": "object", "additionalProperties": False, "required": ["summary", "facts", "candidates"],
@@ -86,17 +100,33 @@ def log(msg: str) -> None:
 
 
 # --------------------------------------------------------------------------------- gates
-def automation_allowed(program: str) -> tuple[bool, str]:
+def policy(key: str) -> dict | None:
+    """The program's compiled rules (tools/program_policy.py), by '<platform>:<handle>'."""
     try:
         progs = json.loads((STATE / "program_policy.json").read_text()).get("programs", {})
     except (OSError, ValueError):
-        return False, "program policy unreadable"
-    for pk, p in progs.items():
-        if program.lower() in ((p.get("handle") or "").lower(), pk.split(":", 1)[-1].lower()):
-            if p.get("mode") == "full" and p.get("scanner_ban") is False:
-                return True, f"rules allow automation ({p.get('rps')} req/s)"
-            return False, "the program's rules ban automated tools"
-    return False, "no rules read for this program"
+        return None
+    return next((p for pk, p in progs.items() if pk.lower() == key.lower()), None)
+
+
+def workspace(key: str | None) -> dict | None:
+    """The recon-ui program workspace a task was started from (read-only here)."""
+    if not key or not key.replace("-", "").replace("_", "").isalnum():
+        return None
+    try:
+        return json.loads((WORKSPACES / f"{key}.json").read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def bind(tid: str, program: str, cap: int | None) -> None:
+    """Tell the strict proxy which program this task may reach and how many requests it gets."""
+    BINDINGS.mkdir(parents=True, exist_ok=True)
+    (BINDINGS / f"{tid}.json").write_text(json.dumps({"program": program, "cap": cap}))
+
+
+def unbind(tid: str) -> None:
+    (BINDINGS / f"{tid}.json").unlink(missing_ok=True)
 
 
 def scope(host: str) -> dict:
@@ -120,21 +150,66 @@ def workers_today() -> int:
 
 
 def preflight(t: dict) -> str | None:
+    """Every gate, against live data. Sets the task's profile and binds it to its program in the
+    proxy. full = the rules allow automated tools; manual = they ban scanners or heavy traffic (or
+    could not be read): only an operator-started task may run there, without scanners, paced to
+    the program's rate and capped at MANUAL_REQS requests."""
     if (STATE / "vpn_down").exists():
         return "vpn_down is set"
     if t["target"] in LAB:  # a local lab app (tests only): no scope to check, the proxy still records
+        manual = t.get("profile") == "manual"
+        store.update_task(t["id"], profile="manual" if manual else "full")
+        bind(t["id"], "*", MANUAL_REQS if manual else None)
         return None if proxy_up() else "v4 proxy could not start"
-    ok, why = automation_allowed(t["program"])
-    if not ok:
-        return why
     s = scope(t["target"])
     if not (s.get("in_scope") and s.get("pays")):
         return f"{t['target']} is not in scope and paying"
-    if (s.get("program") or "").lower() != t["program"].lower():
+    names = {t["program"].lower()}
+    ws = workspace(t.get("workspace"))
+    if ws:
+        names |= {str(ws.get("key") or "").lower(), str(ws.get("name") or "").lower()}
+    if (s.get("program") or "").lower() not in names:
         return f"{t['target']} belongs to {s.get('program')}, not {t['program']}"
+    key = f"{s.get('platform')}:{s.get('program')}"
+    pol = policy(key)
+    free = bool(pol) and pol.get("mode") == "full" and pol.get("scanner_ban") is False
+    if not free and t["mode"] != "on-demand":
+        return "the program's rules ban automated tools: only an operator-started task runs there"
+    store.update_task(t["id"], profile="full" if free else "manual")
+    bind(t["id"], key, FULL_REQS if free else MANUAL_REQS)
     if not proxy_up():
         return "v4 proxy could not start"
     return None
+
+
+def profile_text(t: dict) -> str:
+    if t.get("profile") == "manual":
+        return (f"MANUAL task: this program's rules ban automated scanners and heavy traffic. The sandbox has "
+                f"no scanners or fuzzers, the proxy paces about one request a second, and the WHOLE task has "
+                f"{MANUAL_REQS} requests. Plan few, precise, hand-crafted tests (read the JS, replay one request "
+                f"with one thing changed, compare two responses). Never enumeration, wordlists or brute force.")
+    return "The program's rules allow automated testing; the proxy paces each host to its allowed rate."
+
+
+def program_context(t: dict) -> str:
+    """What the operator's workspace already knows: the lead this task chases, the STRIDE threats,
+    and which WSTG tests are worked, so the planner aims at the model instead of starting cold."""
+    ws = workspace(t.get("workspace"))
+    if not ws:
+        return ""
+    lead = next((f for f in ws.get("followups") or [] if f.get("id") == t.get("lead")), None)
+    threats = [f"{r.get('id')} [{r.get('status') or 'open'}] {str(r.get('threat') or '')[:240]}"
+               for cat in "STRIDE" for r in (ws.get("stride") or {}).get(cat) or []][:24]
+    worked = [f"{w['id']} {w.get('name', '')}: {w.get('status')}" for w in ws.get("wstg") or []
+              if w.get("status") in ("finding", "in-progress", "done", "na")]
+    parts = [f"Program workspace: {ws.get('name')} ({ws.get('platform')})."]
+    if lead:
+        parts.append(f"This task chases the operator's lead {lead.get('id')}: {lead.get('label')} - {lead.get('why') or ''}")
+    if threats:
+        parts.append("STRIDE threat model (aim tests at these):\n" + "\n".join(threats))
+    if worked:
+        parts.append("WSTG tests the operator already worked by hand (status):\n" + "\n".join(worked[:60]))
+    return "\n\n".join(parts)[:7000]
 
 
 # --------------------------------------------------------------------------------- claude
@@ -174,11 +249,18 @@ def claude_json(prompt: str, schema: str, model: str, extra: list[str], timeout:
 def plan(tid: str, rnd: int) -> dict | None:
     snap = store.snapshot(tid)
     t = snap["task"]
+    answers = [a for a in snap["asks"] if a.get("answer")]
     prompt = f"""You are the PLANNER of an authorised bug-bounty testing engine. You have no tools.
 
-Target: {t['target']} (program {t['program']}, in scope and paying; the program's rules allow automated testing)
+Target: {t['target']} (program {t['program']}, in scope and paying)
+{profile_text(t)}
 Goal: {t['goal']}
-Round {rnd} of at most {MAX_ROUNDS}. Workers used: {t['workers']} of {MAX_WORKERS_TASK}.
+Round {rnd} of at most {t.get('max_rounds') or MAX_ROUNDS}. Workers used: {t['workers']} of {t.get('max_workers') or MAX_WORKERS_TASK}.
+
+{program_context(t)}
+
+The operator's answers to earlier asks (act on them first):
+{json.dumps([{'asked': a['text'], 'answer': a['answer']} for a in answers])[:3000] if answers else 'none'}
 
 What the workers have established so far (facts, newest first):
 {json.dumps(snap['facts'][:80], indent=0)[:9000]}
@@ -202,6 +284,10 @@ distinct object types, APIs, unusual tech, leads not yet closed). Decide:
 - continue: write 1-3 next tests, each with a concrete plan a worker can execute in ~30 commands.
 - cut: the target is thin (static site, nothing behind it) and more work will not pay.
 - done: the goal is met or every promising angle has been tested properly.
+Tag each test with the one OWASP WSTG v4.2 test id it covers in `wstg` (e.g. WSTG-ATHZ-04 for
+IDOR, WSTG-INPV-01 for reflected XSS, WSTG-CONF-05 for hidden admin paths); "" if none fits.
+Workers test unauthenticated. A test that needs a login, an account or a CAPTCHA is the
+operator's: plan the unauthenticated part and let the worker ask for the rest.
 """
     store.stream(tid, "planner-start", round=rnd)
     out = claude_json(prompt, PLANNER_SCHEMA, PLANNER_MODEL, ["--tools", ""], 600, tid)
@@ -216,7 +302,8 @@ def work(tid: str, iid: int, it: dict) -> dict | None:
     facts = store.snapshot(tid)["facts"][:40]
     prompt = f"""You are a WORKER in an authorised bug-bounty testing engine. Run this one test against the target.
 
-Target: {t['target']} (program {t['program']}; in scope, paying, automated testing allowed)
+Target: {t['target']} (program {t['program']}; in scope and paying)
+{profile_text(t)}
 Test: {it.get('title')}
 Why: {it.get('why')}
 Class: {it.get('class')}
@@ -242,6 +329,7 @@ ask_operator.
     mcp = {"mcpServers": {"sandbox": {"command": sys.executable, "args": ["-m", "engine.v4.mcp_sandbox"],
                                       "cwd": str(REPO), "env": {"V4_TASK": tid, "V4_INTENT": str(iid),
                                                                 "V4_MAX_CALLS": os.environ.get("V4_MAX_CALLS", "40"),
+                                                                "V4_PROFILE": t.get("profile") or "full",
                                                                 "BASE_DIR": str(store.BASE),
                                                                 "PYTHONPATH": str(REPO)}}}}
     with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
@@ -260,16 +348,42 @@ ask_operator.
 def recorded(tid: str, url: str, method: str) -> list[dict]:
     """The proxy's recorded exchanges for this task and URL (today and yesterday)."""
     out = []
-    for day in sorted((store.V4 / "flows").glob("*.jsonl"))[-2:]:
-        for line in day.read_text(encoding="utf-8", errors="replace").splitlines():
-            try:
-                r = json.loads(line)
-            except ValueError:
-                continue
-            if r.get("task") == tid and r.get("url", "").split("#")[0] == url.split("#")[0] \
-                    and r.get("method", "GET").upper() == (method or "GET").upper():
-                out.append(r)
+    for r in task_flows(tid):
+        if r.get("url", "").split("#")[0] == url.split("#")[0] \
+                and r.get("method", "GET").upper() == (method or "GET").upper():
+            out.append(r)
     return out
+
+
+def task_flows(tid: str, intent: int | None = None):
+    """Recorded exchanges of one task (today and yesterday), or of one of its intents. The proxy
+    records the sandbox's username: '<task>.<intent>' for a worker's command."""
+    want = f"{tid}.{intent}" if intent is not None else None
+    for day in sorted((store.V4 / "flows").glob("*.jsonl"))[-2:]:
+        with day.open(encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                if tid not in line:
+                    continue
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    continue
+                who = str(r.get("task") or "")
+                if (want and who == want) or (not want and (who == tid or who.startswith(tid + "."))):
+                    yield r
+
+
+def intent_traffic(tid: str, iid: int) -> tuple[list[str], int]:
+    """(hosts reached, requests) for one intent, from what the proxy recorded: coverage is what
+    was actually sent, never what the worker says it did."""
+    from urllib.parse import urlsplit
+    hosts, n = [], 0
+    for r in task_flows(tid, iid):
+        n += 1
+        h = (urlsplit(r.get("url", "")).hostname or "").lower()
+        if h and h not in hosts:
+            hosts.append(h)
+    return hosts, n
 
 
 def validate(tid: str, cand: dict) -> tuple[str, str, list[dict]]:
@@ -332,17 +446,24 @@ def run_task(tid: str) -> str:
     if not t:
         raise SystemExit(f"no task {tid}")
     why = preflight(t)
+    if not why:
+        t = store.get_task(tid)
+        try:
+            sandbox.start(tid, manual=t.get("profile") == "manual")
+        except RuntimeError as e:
+            why = str(e)
     if why:
+        unbind(tid)
         store.update_task(tid, status="failed", note=f"preflight: {why}")
         store.stream(tid, "status", status="failed", note=f"preflight: {why}")
         log(f"{tid}: preflight refused: {why}")
         return "failed"
     store.update_task(tid, status="running")
-    store.stream(tid, "status", status="running")
-    sandbox.start(tid)
+    store.stream(tid, "status", status="running", profile=t.get("profile"))
+    max_rounds, max_workers = t.get("max_rounds") or MAX_ROUNDS, t.get("max_workers") or MAX_WORKERS_TASK
     status, note, thin = "done", "", 0
     try:
-        for rnd in range(t["rounds"] + 1, MAX_ROUNDS + 1):
+        for rnd in range(t["rounds"] + 1, max_rounds + 1):
             if store.get_task(tid)["status"] == "stopping":
                 status, note = "stopped", "stopped by the operator"
                 break
@@ -362,7 +483,7 @@ def run_task(tid: str) -> str:
                 if cur["status"] == "stopping":
                     status, note = "stopped", "stopped by the operator"
                     break
-                if cur["workers"] >= MAX_WORKERS_TASK or workers_today() >= MAX_WORKERS_DAY:
+                if cur["workers"] >= max_workers or workers_today() >= MAX_WORKERS_DAY:
                     status, note = "done", "worker budget spent"
                     break
                 if (STATE / "vpn_down").exists():
@@ -371,8 +492,9 @@ def run_task(tid: str) -> str:
                 iid = store.add_intent(tid, rnd, it)
                 store.update_task(tid, workers=cur["workers"] + 1)
                 out = work(tid, iid, it)
+                hosts, reqs = intent_traffic(tid, iid)
                 if not out:
-                    store.finish_intent(iid, "failed", "worker returned nothing")
+                    store.finish_intent(iid, "failed", "worker returned nothing", hosts, reqs)
                     continue
                 for fct in out.get("facts") or []:
                     if store.add_fact(tid, iid, fct.get("kind", "fact"), fct.get("key", ""), fct.get("value", "")):
@@ -392,15 +514,17 @@ def run_task(tid: str) -> str:
                     store.set_candidate(cid, status=verdict, verdict=vwhy, finding_id=fid)
                     store.stream(tid, "candidate", intent=iid, klass=row["klass"], url=row["url"],
                                  claim=row["claim"][:500], verdict=verdict, why=vwhy, finding=fid)
-                store.finish_intent(iid, "done", out.get("summary", ""))
-                store.stream(tid, "intent-done", intent=iid, summary=out.get("summary", "")[:1500])
+                store.finish_intent(iid, "done", out.get("summary", ""), hosts, reqs)
+                store.stream(tid, "intent-done", intent=iid, summary=out.get("summary", "")[:1500],
+                             hosts=hosts, reqs=reqs, wstg=store.wstg_id(it.get("wstg")))
             if status != "done" or note:
                 break
     finally:
         sandbox.stop(tid)
+        unbind(tid)
     if store.get_task(tid)["status"] == "stopping":
         status, note = "stopped", "stopped by the operator"
-    if status == "done" and store.snapshot(tid)["asks"]:
+    if status in ("done", "cut") and any(a["status"] == "open" for a in store.snapshot(tid)["asks"]):
         status = "needs-you"
     store.update_task(tid, status=status, note=note)
     store.stream(tid, "status", status=status, note=note)
@@ -410,8 +534,16 @@ def run_task(tid: str) -> str:
 
 def tick() -> None:
     with store.connect() as c:
-        r = c.execute("SELECT id FROM tasks WHERE status='queued' ORDER BY created_at LIMIT 1").fetchone()
-        busy = c.execute("SELECT COUNT(*) FROM tasks WHERE status='running'").fetchone()[0]
+        running = [dict(x) for x in c.execute("SELECT id, updated_at FROM tasks WHERE status IN ('running','stopping')")]
+    # A task left 'running' by a restart (no container, quiet for 15 min) would block every later one.
+    for x in running:
+        if x["updated_at"] < time.time() - 900 and not sandbox.running(x["id"]):
+            unbind(x["id"])
+            store.update_task(x["id"], status="failed", note="interrupted (the engine restarted mid-task)")
+            store.stream(x["id"], "status", status="failed", note="interrupted (the engine restarted mid-task)")
+    with store.connect() as c:
+        r = c.execute("SELECT id FROM tasks WHERE status='queued' ORDER BY updated_at LIMIT 1").fetchone()
+        busy = c.execute("SELECT COUNT(*) FROM tasks WHERE status IN ('running','stopping')").fetchone()[0]
     if r and not busy:
         run_task(r["id"])
 
@@ -424,12 +556,18 @@ def main() -> int:
     n.add_argument("--target", required=True)
     n.add_argument("--goal", default="Find a reportable, impactful vulnerability on this target and prove it with a benign PoC.")
     n.add_argument("--mode", default="on-demand", choices=["on-demand", "always-on"])
+    n.add_argument("--workspace", help="recon-ui program workspace key")
+    n.add_argument("--lead", help="follow-up id in that workspace")
+    n.add_argument("--manual", action="store_true", help="lab only: run with the manual profile")
     r = sub.add_parser("run")
     r.add_argument("task")
     sub.add_parser("tick")
     a = ap.parse_args()
     if a.cmd == "new":
-        print(store.new_task(a.program, a.target.lower(), a.goal, a.mode))
+        tid = store.new_task(a.program, a.target.lower(), a.goal, a.mode, a.workspace, a.lead)
+        if a.manual:
+            store.update_task(tid, profile="manual")
+        print(tid)
     elif a.cmd == "run":
         print(run_task(a.task))
     else:

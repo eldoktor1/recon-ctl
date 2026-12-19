@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { api } from "../api";
 import { useFetch } from "../hooks";
 import { Panel, Badge, Empty, Spinner } from "../components/ui";
 import { Btn, useToast } from "../components/controls";
 import { fmtAgo } from "../format";
+import { AskBox } from "../components/AskBox";
 
 // v4 deep-target engine (engine/v4): the planner judges how rich a target is and writes the next
 // tests, workers run them in a --network none sandbox behind the strict recording proxy, and a
@@ -13,14 +15,16 @@ import { fmtAgo } from "../format";
 interface Task {
   id: string; program: string; target: string; goal: string; mode: string; status: string;
   richness: number | null; rounds: number; workers: number; note: string | null; created_at: number; updated_at: number;
+  profile?: string | null; workspace?: string | null; lead?: string | null;
   counts?: { intents: number; facts: number; candidates: number; asks: number };
 }
 interface Snap {
   task: Task;
-  intents: { id: number; round: number; title: string; klass: string; status: string; summary: string | null }[];
+  intents: { id: number; round: number; title: string; klass: string; status: string; summary: string | null;
+    wstg?: string | null; reqs?: number | null; hosts?: string | null }[];
   facts: { kind: string; key: string; value: string }[];
   candidates: { id: number; klass: string; url: string; method: string; claim: string; status: string; verdict: string | null; finding_id: number | null }[];
-  asks: { id: number; text: string; status: string }[];
+  asks: { id: number; text: string; status: string; answer?: string | null }[];
 }
 interface Ev { n: number; ts: number; kind: string; [k: string]: any }
 
@@ -34,7 +38,8 @@ const LIVE = new Set(["queued", "running", "stopping"]);
 export default function Engine() {
   const toast = useToast();
   const list = useFetch<{ tasks: Task[] }>("/api/engine/tasks");
-  const [sel, setSel] = useState<string | null>(null);
+  const [params] = useSearchParams();
+  const [sel, setSel] = useState<string | null>(params.get("task"));
   const [form, setForm] = useState({ program: "", target: "", goal: "" });
   const tasks = list.data?.tasks ?? [];
   const anyLive = tasks.some((t) => LIVE.has(t.status));
@@ -86,7 +91,7 @@ export default function Engine() {
           <Btn variant="primary" onClick={create} disabled={!form.program.trim() || !form.target.trim()}>Run task</Btn>
         </div>
         <div className="px-3 pb-3 text-[11px] text-[var(--color-ink-faint)]">
-          Scope, pays and the program's automation rules are checked against live data when the task starts. Programs that ban automated tools are refused.
+          Scope and pays are checked against live data when the task starts. Where the program's rules ban scanners the task runs manual: no scanners, about one request a second, a capped request budget. Program workspaces start tasks from their Engine tab.
         </div>
       </Panel>
 
@@ -159,6 +164,8 @@ function TaskView({ tid, onChange }: { tid: string; onChange: () => void }) {
           <div className="flex flex-wrap gap-3">
             <Badge color={STATUS[task.status]} filled>{task.status}</Badge>
             <span className="text-[var(--color-ink-dim)]">{task.program}</span>
+            {task.profile === "manual" && <Badge color="var(--color-warn)">manual</Badge>}
+            {task.lead && <Badge>{task.lead}</Badge>}
             <span className="text-[var(--color-ink-dim)]">round {task.rounds}</span>
             <span className="text-[var(--color-ink-dim)]">{task.workers} tests run</span>
             {task.richness != null && <span className="text-[var(--color-ink-dim)]">richness {task.richness}/10</span>}
@@ -170,7 +177,9 @@ function TaskView({ tid, onChange }: { tid: string; onChange: () => void }) {
 
       {asks.length > 0 && (
         <Panel title="Needs you">
-          <ul className="space-y-1 p-3 text-sm">{asks.map((a) => <li key={a.id}>• {a.text}</li>)}</ul>
+          <div className="divide-y divide-[var(--color-border)]">
+            {asks.map((a) => <AskBox key={a.id} ask={a} onDone={() => { snap.refetch(); onChange(); }} />)}
+          </div>
         </Panel>
       )}
 
@@ -205,6 +214,12 @@ function TaskView({ tid, onChange }: { tid: string; onChange: () => void }) {
                     <span className="flex-1">{i.title}</span>
                     <Badge color={i.status === "done" ? "var(--color-good)" : i.status === "failed" ? "var(--color-bad)" : "var(--color-ink-dim)"}>{i.status}</Badge>
                   </div>
+                  {(i.wstg || i.reqs) ? (
+                    <div className="mt-0.5 flex gap-2 text-[11px] text-[var(--color-ink-faint)]">
+                      {i.wstg && <span className="mono">{i.wstg}</span>}
+                      {i.reqs ? <span>{i.reqs} requests to {(JSON.parse(i.hosts || "[]") as string[]).join(", ")}</span> : null}
+                    </div>
+                  ) : null}
                   {i.summary && <div className="mt-1 text-xs text-[var(--color-ink-dim)]">{i.summary}</div>}
                 </div>
               ))}
@@ -284,9 +299,19 @@ function EventRow({ e }: { e: Ev }) {
         </div>
       );
     case "intent-done":
-      return <div className="text-[var(--color-ink-dim)]">{head("done", "var(--color-good)")}{e.summary}</div>;
+      return (
+        <div className="text-[var(--color-ink-dim)]">
+          {head("done", "var(--color-good)")}
+          {(e.wstg || e.reqs) ? <span className="mono text-[var(--color-ink-faint)]">[{[e.wstg, e.reqs ? `${e.reqs} req` : ""].filter(Boolean).join(" · ")}] </span> : null}
+          {e.summary}
+        </div>
+      );
     case "ask":
       return <div style={{ color: "var(--color-warn)" }}>{head("needs you", "inherit")}{e.text}</div>;
+    case "answer":
+      return <div style={{ color: "var(--color-accent)" }}>{head("you answered", "inherit")}{e.text}</div>;
+    case "ask-dismissed":
+      return <div className="text-[var(--color-ink-faint)]">{head("ask dismissed", "inherit")}</div>;
     case "error":
       return <div style={{ color: "var(--color-bad)" }}>{head("error", "inherit")}{e.error}</div>;
     case "status":
