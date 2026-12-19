@@ -357,7 +357,20 @@ def ai_pending(conn, limit: int = 20) -> list:
 
 def record_ai_verdict(conn, finding_id: int, verdict: str, confidence: float, reason: str) -> None:
     """Write Claude's adversarial verdict. fp -> dismiss + learn FP signature;
-    real/needs-human -> stay confirmed (real is what reaches the review queue)."""
+    real/needs-human -> stay confirmed (real is what reaches the review queue).
+
+    `real` needs the class's deterministic validator to pass on the stored evidence
+    (engine/validators.py); otherwise it is written as needs-human, whoever asked."""
+    if verdict == "real":
+        try:
+            from engine import validators
+        except ImportError:
+            import validators  # type: ignore[no-redef]
+        f = conn.execute("SELECT host,signal_class,vuln_class,evidence FROM findings WHERE id=?",
+                         (finding_id,)).fetchone()
+        got, vwhy = validators.check(dict(f)) if f else (validators.NONE, "finding not found")
+        if got != validators.PASS:
+            verdict, reason = "needs-human", f"validator {got}: {vwhy} | model said real: {reason}"
     now = _utc()
     with conn:
         conn.execute("BEGIN")

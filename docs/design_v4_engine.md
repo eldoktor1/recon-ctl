@@ -77,6 +77,22 @@ Item 7 first slice built 2026-12-18 (program module on the engine):
 - Not yet run end to end on the lab with a workspace (the auto-mode classifier blocked the lab
   proxy setup); the first Infomaniak task is the live check.
 
+Item 5 validators built 2026-12-18 (`engine/validators.py`, Researcher handoff item 2):
+- One deterministic validator per signal class, over the evidence the lane stored, no model and
+  no network: pass (primitive demonstrated), fail (positively not one), none (human decides).
+- `state.record_ai_verdict` writes `real` only on a pass; anything else becomes needs-human,
+  whoever asked. `verify_findings` records a fail as fp before paying a model to read it.
+- On the 328 historical fps: 326 rejected. The 2 that pass are real primitives with an
+  eligibility problem (Cognito in Amazon's dead zone; a verified key in GitLab's public OSS
+  mirror), which stays the panel's call. The 3 historical `real`s would not pass: #28 is
+  introspection only (now the #1 dup by doctrine), #67 and #68 were minted in June with no
+  stored evidence. None of the three was paid.
+- `engine/validator_fixtures.json`: 22 must-reject (one per historical FP shape) and 22
+  must-pass (each live lane's real shape), run by recon-audit as `validators.fixtures` (HIGH on
+  any miss).
+- Known consequence: the nosqli worker's 4xx-to-2xx flip and the bypass lane's baseline-less 200
+  can never pass; both lanes need a proper differential before they can produce a `real`.
+
 The always-on scheduler (old phase 5) folds into 6: the scheduler is the orchestrator picking
 targets. First real user of 2 and 3: the live TeamViewer hunt (Burp project `teamviewer`).
 

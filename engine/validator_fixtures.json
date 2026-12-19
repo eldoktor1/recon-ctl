@@ -1,0 +1,610 @@
+{
+ "_about": "Must-reject: one fixture per historical false-positive shape (hosts made generic). Must-pass: what each live lane stores when its primitive fired. Run by engine/validators.py fixtures and recon-audit (validators.fixtures).",
+ "must_reject": [
+  {
+   "name": "regex phone count on a system JSON",
+   "host": "app.example-target.com",
+   "signal_class": "unauth-data-exposure",
+   "vuln_class": "info-disclosure",
+   "evidence": {
+    "url": "https://app.example-target.com/api/system",
+    "status": 200,
+    "content_type": "application/json",
+    "body_bytes": 581,
+    "redacted": {
+     "sensitive_fields": [],
+     "email_count": 0,
+     "phone_count": 2,
+     "jwt_count": 0,
+     "hardcoded_key_count": 0
+    },
+    "reason": "unauth json"
+   }
+  },
+  {
+   "name": "shared tenant console",
+   "host": "c901531d-356d-4ecc-aee8-db65051e30b3.tenant-hosting.example.com",
+   "signal_class": "unauth-data-exposure",
+   "vuln_class": "info-disclosure",
+   "evidence": {
+    "url": "x",
+    "redacted": {
+     "hardcoded_key_count": 3
+    }
+   }
+  },
+  {
+   "name": "30 ports open behind a CDN",
+   "host": "app.example-target.com",
+   "signal_class": "portscan",
+   "vuln_class": "critical-port",
+   "evidence": {
+    "probe": "portscan+service-confirmed",
+    "open_ports": [
+     81,
+     82,
+     83,
+     3000,
+     3001,
+     4000,
+     6379,
+     8000,
+     8080,
+     9000
+    ],
+    "critical": 1,
+    "service_evidence": []
+   }
+  },
+  {
+   "name": "one port, no protocol spoken",
+   "host": "app.example-target.com",
+   "signal_class": "portscan",
+   "vuln_class": "critical-port",
+   "evidence": {
+    "probe": "portscan",
+    "open_ports": [
+     6379
+    ],
+    "critical": 1,
+    "service_evidence": []
+   }
+  },
+  {
+   "name": "takeover CNAME fingerprint only",
+   "host": "app.example-target.com",
+   "signal_class": "takeover",
+   "vuln_class": "takeover",
+   "evidence": {
+    "probe": "nuclei-takeover",
+    "service": "azure",
+    "cname": "x.azurewebsites.net",
+    "confidence": 0.7
+   }
+  },
+  {
+   "name": "dangling NS from a resolver timeout",
+   "host": "app.example-target.com",
+   "signal_class": "takeover-dangling-ns",
+   "vuln_class": "subdomain-takeover",
+   "evidence": {
+    "probe": "dangling-ns",
+    "dangling_ns": ";; communications error to 1.1.1.1#53: timed out",
+    "registrable_apex": "1.1#53: timed out",
+    "reason": "NXDOMAIN"
+   }
+  },
+  {
+   "name": "verified secret in a third-party catalog repo",
+   "host": "app.example-target.com",
+   "signal_class": "data-leak",
+   "vuln_class": "verified-secret-github",
+   "evidence": {
+    "probe": "trufflehog-github-verified",
+    "detector": "Metrilo",
+    "verified": true,
+    "repo": "someorg/tracker-catalog",
+    "domain": "example-target.com"
+   }
+  },
+  {
+   "name": "verified secret marked third party",
+   "host": "app.example-target.com",
+   "signal_class": "data-leak",
+   "vuln_class": "verified-secret-github-thirdparty",
+   "evidence": {
+    "probe": "trufflehog-github-verified",
+    "detector": "IPinfoDB",
+    "verified": true,
+    "repo": "uni/archive",
+    "ownership": "third-party"
+   }
+  },
+  {
+   "name": "GraphQL introspection only",
+   "host": "app.example-target.com",
+   "signal_class": "graphql",
+   "vuln_class": "graphql-introspection",
+   "evidence": {
+    "primitive": "unauth GraphQL introspection POST returns full schema",
+    "types": 304,
+    "query_fields": 33
+   }
+  },
+  {
+   "name": "NoSQL operator 400 to 200 flip",
+   "host": "app.example-target.com",
+   "signal_class": "nosqli",
+   "vuln_class": "nosqli",
+   "evidence": {
+    "probe": "param-nosqli",
+    "context": "nosqli-operator-diff",
+    "param": "client",
+    "payload": "client[$ne]=1",
+    "evidence": "literal -> 400, [$ne] -> 200 (+13068B)"
+   }
+  },
+  {
+   "name": "auth bypass 200 with no baseline",
+   "host": "app.example-target.com",
+   "signal_class": "auth-bypass",
+   "vuln_class": "auth-bypass",
+   "evidence": {
+    "probe": "bypass-auth-differential",
+    "waf": "aws-waf",
+    "technique": "double-slash",
+    "paths": [
+     {
+      "path": "/api",
+      "technique": "double-slash",
+      "code": 200,
+      "size": 3525
+     }
+    ]
+   }
+  },
+  {
+   "name": "actuator index without credentials",
+   "host": "app.example-target.com",
+   "signal_class": "exposed-actuator",
+   "vuln_class": "info-disclosure",
+   "evidence": {
+    "probe": "exposed-file",
+    "url": "https://app.example-target.com/actuator",
+    "content_type": "application/vnd.spring-boot.actuator.v3+json"
+   }
+  },
+  {
+   "name": "ai-hunter hypothesis without impact gate",
+   "host": "app.example-target.com",
+   "signal_class": "ai-hunter",
+   "vuln_class": "info-disclosure",
+   "evidence": {
+    "probe": "ai-hunter-unauth",
+    "source": "ai_hunter",
+    "vuln_class": "info-disclosure",
+    "severity": "low",
+    "evidence": "GET /api/system returned 200"
+   }
+  },
+  {
+   "name": "ai-hunter impact gate found nothing",
+   "host": "app.example-target.com",
+   "signal_class": "ai-hunter",
+   "vuln_class": "info-disclosure",
+   "evidence": {
+    "probe": "ai-hunter-unauth",
+    "evidence": "x",
+    "impact_gate": {
+     "score": 0,
+     "mint": false
+    }
+   }
+  },
+  {
+   "name": "firebase open read without data",
+   "host": "app.example-target.com",
+   "signal_class": "exposure",
+   "vuln_class": "firebase-open-rtdb",
+   "evidence": {
+    "probe": "firebase",
+    "db": "x-default-rtdb"
+   }
+  },
+  {
+   "name": "bucket loot without provenance",
+   "host": "app.example-target.com",
+   "signal_class": "bucket-exposure",
+   "vuln_class": "public-read-bucket",
+   "evidence": {
+    "chain": "public-read bucket -> object triage",
+    "bucket": "assets",
+    "provenance": "",
+    "credentials_redacted": [
+     {
+      "kind": "aws-access-key-id"
+     }
+    ]
+   }
+  },
+  {
+   "name": "account B refused",
+   "host": "app.example-target.com",
+   "signal_class": "authz-swap:abc",
+   "vuln_class": "idor",
+   "evidence": {
+    "account_a": {
+     "status": 200,
+     "len": 900,
+     "body_head": "{\"id\":1}"
+    },
+    "account_b_replay": {
+     "status": 403,
+     "len": 20,
+     "body_head": "forbidden"
+    }
+   }
+  },
+  {
+   "name": "account B got its own data",
+   "host": "app.example-target.com",
+   "signal_class": "authz-swap:abc",
+   "vuln_class": "idor",
+   "evidence": {
+    "account_a": {
+     "status": 200,
+     "len": 900,
+     "body_head": "{\"id\":1,\"name\":\"A\"}"
+    },
+    "account_b_replay": {
+     "status": 200,
+     "len": 900,
+     "body_head": "{\"id\":2,\"name\":\"B\"}"
+    }
+   }
+  },
+  {
+   "name": "authdiff unauth got a login page",
+   "host": "app.example-target.com",
+   "signal_class": "authdiff",
+   "vuln_class": "broken-access-control",
+   "evidence": {
+    "authenticated": {
+     "status": 200,
+     "len": 5000,
+     "body_head": "{\"orders\":[1,2]}"
+    },
+    "unauthenticated": {
+     "status": 200,
+     "len": 1200,
+     "body_head": "<html>login"
+    }
+   }
+  },
+  {
+   "name": "no evidence at all",
+   "host": "app.example-target.com",
+   "signal_class": "exposure",
+   "vuln_class": "info-disclosure",
+   "evidence": {}
+  },
+  {
+   "name": "v4 claim with no oracle",
+   "host": "app.example-target.com",
+   "signal_class": "v4-idor:ab12",
+   "vuln_class": "idor",
+   "evidence": {
+    "test": "v4",
+    "oracle": "no oracle for this class held",
+    "flow_id": 9
+   }
+  },
+  {
+   "name": "publishable keys only",
+   "host": "app.example-target.com",
+   "signal_class": "actuator-chain",
+   "vuln_class": "secret-exposure",
+   "evidence": {
+    "chain": "x",
+    "credentials_redacted": []
+   }
+  }
+ ],
+ "must_pass": [
+  {
+   "name": "actuator chain recovered a DB password",
+   "host": "app.example-target.com",
+   "signal_class": "actuator-chain",
+   "vuln_class": "secret-exposure",
+   "evidence": {
+    "chain": "unauthenticated actuator -> credential recovery",
+    "credentials_redacted": [
+     {
+      "kind": "db-password-prop",
+      "redacted": "pa****"
+     }
+    ]
+   }
+  },
+  {
+   "name": "bucket loot with provenance and a key",
+   "host": "app.example-target.com",
+   "signal_class": "bucket-exposure",
+   "vuln_class": "public-read-bucket",
+   "evidence": {
+    "chain": "public-read bucket -> object triage -> credential/PII recovery",
+    "bucket": "b",
+    "provenance": "app.example-target.com bundle",
+    "credentials_redacted": [
+     {
+      "kind": "aws-access-key-id"
+     }
+    ]
+   }
+  },
+  {
+   "name": "public-write bucket",
+   "host": "app.example-target.com",
+   "signal_class": "bucket-exposure",
+   "vuln_class": "public-write-bucket",
+   "evidence": {
+    "bucket": "b",
+    "provider": "aws",
+    "access": "public-write"
+   }
+  },
+  {
+   "name": "graphql query returned personal data",
+   "host": "app.example-target.com",
+   "signal_class": "graphql",
+   "vuln_class": "graphql",
+   "evidence": {
+    "chain": "x",
+    "executed": [
+     {
+      "field": "users",
+      "personal_data": {
+       "is_pii": true,
+       "records": 40
+      },
+      "credentials": []
+     }
+    ]
+   }
+  },
+  {
+   "name": "redis answered unauthenticated",
+   "host": "app.example-target.com",
+   "signal_class": "unauth-service",
+   "vuln_class": "unauth-service",
+   "evidence": {
+    "chain": "open port -> protocol spoken",
+    "services": [
+     {
+      "service": "redis",
+      "authed": false,
+      "keys": 12
+     }
+    ]
+   }
+  },
+  {
+   "name": "takeover claimable",
+   "host": "app.example-target.com",
+   "signal_class": "takeover",
+   "vuln_class": "takeover",
+   "evidence": {
+    "chain": "CNAME -> claimable resource, confirmed",
+    "cname": "x.s3.amazonaws.com",
+    "confirmation_route": "NoSuchBucket + name free"
+   }
+  },
+  {
+   "name": "xss executed in headless Chromium",
+   "host": "app.example-target.com",
+   "signal_class": "xss",
+   "vuln_class": "xss",
+   "evidence": {
+    "probe": "browser-xss",
+    "context": "html",
+    "param": "q",
+    "payload": "\"><svg onload=alert(1)>",
+    "poc_url": "https://app.example-target.com/?q=x"
+   }
+  },
+  {
+   "name": "blind xss fired with our token",
+   "host": "app.example-target.com",
+   "signal_class": "blind-xss",
+   "vuln_class": "xss",
+   "evidence": {
+    "probe": "interactsh-blindxss",
+    "injected_host": "app.example-target.com",
+    "correlation_token": "abc123"
+   }
+  },
+  {
+   "name": "sqlmap confirmed",
+   "host": "app.example-target.com",
+   "signal_class": "sqli",
+   "vuln_class": "sqli",
+   "evidence": {
+    "probe": "sqlmap",
+    "dbms": "MySQL",
+    "evidence": "boolean-based blind"
+   }
+  },
+  {
+   "name": "sqli error differential",
+   "host": "app.example-target.com",
+   "signal_class": "sqli",
+   "vuln_class": "sqli",
+   "evidence": {
+    "probe": "param-sqli",
+    "context": "sqli-error-diff",
+    "evidence": "DB error on ' not on '' : sql syntax"
+   }
+  },
+  {
+   "name": "ssti evaluated",
+   "host": "app.example-target.com",
+   "signal_class": "ssti",
+   "vuln_class": "ssti",
+   "evidence": {
+    "probe": "param-ssti",
+    "context": "ssti-eval",
+    "evidence": "template evaluated 1234*5678=7006652"
+   }
+  },
+  {
+   "name": "cognito issued credentials",
+   "host": "app.example-target.com",
+   "signal_class": "cognito-unauth",
+   "vuln_class": "unauth-cognito-cred-issuance",
+   "evidence": {
+    "pool": "us-east-1:x",
+    "verdict": "issued",
+    "access_key_id": "ASIAEXAMPLE",
+    "assumed_role_arn": "arn:aws:sts::1:assumed-role/unauth"
+   }
+  },
+  {
+   "name": "ssrf callback from the target",
+   "host": "app.example-target.com",
+   "signal_class": "ssrf-oob",
+   "vuln_class": "ssrf",
+   "evidence": {
+    "callback_protocol": "http",
+    "callback_remote_ip": "203.0.113.5",
+    "attribution": "exact"
+   }
+  },
+  {
+   "name": "A/B swap: B got A's object",
+   "host": "app.example-target.com",
+   "signal_class": "authz-swap:abc",
+   "vuln_class": "idor",
+   "evidence": {
+    "account_a": {
+     "status": 200,
+     "len": 900,
+     "body_head": "{\"id\":1,\"name\":\"A\"}"
+    },
+    "account_b_replay": {
+     "status": 200,
+     "len": 900,
+     "body_head": "{\"id\":1,\"name\":\"A\"}"
+    },
+    "account_b_own_baseline": {
+     "len": 880,
+     "body_head": "{\"id\":2,\"name\":\"B\"}"
+    }
+   }
+  },
+  {
+   "name": "authdiff unauth matches authed",
+   "host": "app.example-target.com",
+   "signal_class": "authdiff",
+   "vuln_class": "broken-access-control",
+   "evidence": {
+    "authenticated": {
+     "status": 200,
+     "len": 5000,
+     "body_head": "{\"orders\":[1,2]}"
+    },
+    "unauthenticated": {
+     "status": 200,
+     "len": 5010,
+     "body_head": "{\"orders\":[1,2]}"
+    }
+   }
+  },
+  {
+   "name": "ai-hunter probe carried impact",
+   "host": "app.example-target.com",
+   "signal_class": "ai-hunter",
+   "vuln_class": "info-disclosure",
+   "evidence": {
+    "probe": "ai-hunter-unauth",
+    "evidence": "x",
+    "impact_gate": {
+     "score": 15,
+     "mint": true,
+     "impact": "API credentials"
+    }
+   }
+  },
+  {
+   "name": "n-day template matched",
+   "host": "app.example-target.com",
+   "signal_class": "n-day",
+   "vuln_class": "cve-2026-0001",
+   "evidence": {
+    "cve": "CVE-2026-0001",
+    "template": "http/cves/2026/CVE-2026-0001.yaml",
+    "matched_at": "https://app.example-target.com/x"
+   }
+  },
+  {
+   "name": "v4 oracle on recorded flow",
+   "host": "app.example-target.com",
+   "signal_class": "v4-file-read:ab12",
+   "vuln_class": "file-read",
+   "evidence": {
+    "test": "v4",
+    "oracle": "recorded response holds the harmless known file",
+    "flow_id": 12
+   }
+  },
+  {
+   "name": "jwt secret cracked",
+   "host": "app.example-target.com",
+   "signal_class": "jwt",
+   "vuln_class": "jwt-weak-secret",
+   "evidence": {
+    "chain": "x",
+    "alg": "HS256",
+    "secret_redacted": "se****"
+   }
+  },
+  {
+   "name": "dependency confusion claimable",
+   "host": "app.example-target.com",
+   "signal_class": "depconf",
+   "vuln_class": "dependency-confusion",
+   "evidence": {
+    "chain": "x",
+    "claimable_packages": [
+     "@acme/internal-ui"
+    ]
+   }
+  },
+  {
+   "name": "firebase read returned personal data",
+   "host": "app.example-target.com",
+   "signal_class": "firebase",
+   "vuln_class": "firebase-open-rtdb",
+   "evidence": {
+    "chain": "x",
+    "personal_data": {
+     "is_pii": true,
+     "records": 120,
+     "kinds": [
+      "email"
+     ]
+    }
+   }
+  },
+  {
+   "name": "dangling NS with a real NXDOMAIN apex",
+   "host": "app.example-target.com",
+   "signal_class": "takeover-dangling-ns",
+   "vuln_class": "subdomain-takeover",
+   "evidence": {
+    "dangling_ns": "ns1.expired-dns-host.com",
+    "registrable_apex": "expired-dns-host.com",
+    "reason": "registrable domain is NXDOMAIN on 2 resolvers"
+   }
+  }
+ ]
+}

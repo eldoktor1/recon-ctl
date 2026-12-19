@@ -8,6 +8,8 @@ to land. This lane closes the loop the operator asked for: it works on its own a
 pipeline.
 
 Per pending finding (state='confirmed', no verdict yet):
+  0. VALIDATE, deterministic (engine/validators.py): evidence that cannot prove the class's
+     primitive is recorded fp without a model call; no validator pass means never `real`.
   1. REPLAY, deterministic (the XBOW lesson: a claim is never the proof, a re-run is).
      - n-day template hit (evidence.template): re-fire that one nuclei template at the matched
        URL. If it does not match again, the finding is an FP ("did not reproduce").
@@ -38,7 +40,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
-from engine import state  # noqa: E402
+from engine import state, validators  # noqa: E402
 
 CLAUDE = os.environ.get("CLAUDE_BIN") or shutil.which("claude") or os.path.expanduser("~/.local/bin/claude")
 MODEL = os.environ.get("VERIFY_MODEL", "sonnet")
@@ -168,6 +170,16 @@ def main(argv: list[str]) -> int:
             ev = json.loads(f.get("evidence") or "{}")
         except ValueError:
             ev = {}
+        # Deterministic validator first: evidence that cannot prove the class's primitive is an fp
+        # before a model is paid to read it, and nothing becomes real without a pass.
+        vgot, vwhy = validators.check(f)
+        if vgot == validators.FAIL:
+            verdict, conf, why = "fp", 0.95, f"validator: {vwhy}"
+            if not dry:
+                state.record_ai_verdict(conn, f["id"], verdict, conf, why)
+            done[verdict] += 1
+            print(json.dumps({"id": f["id"], "verdict": verdict, "why": why[:160]}))
+            continue
         url = ev.get("matched_at") or f.get("url") or f"https://{f['host']}"
         if ev.get("template"):
             replay = replay_template(ev["template"], url)
@@ -180,7 +192,7 @@ def main(argv: list[str]) -> int:
                 continue
         else:
             replay = replay_get(url)
-        f2 = {**f, "evidence": ev}
+        f2 = {**f, "evidence": ev, "validator": {"result": vgot, "why": vwhy}}
         j = judge(f2, replay, MODEL)
         if j and float(j.get("confidence") or 0) < CONF_FLOOR and j.get("verdict") in ("real", "fp"):
             j = judge(f2, replay, ESCALATE_MODEL) or j
@@ -188,6 +200,8 @@ def main(argv: list[str]) -> int:
             done["skipped"] += 1
             continue
         verdict, conf, why = decide(j)
+        if verdict == "real" and vgot != validators.PASS:
+            verdict, why = "needs-human", f"validator {vgot}: {vwhy} | {why}"
         if not dry:
             # Title first: a `real` verdict posts to Discord the moment it is recorded.
             if verdict == "real" and j.get("title"):

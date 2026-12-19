@@ -412,6 +412,26 @@ def chk_dangling_refs() -> dict:
     return finding("refs.dangling", "OK", "ok", "no references to retired/deleted scripts.", remediation_class="none")
 
 
+def chk_validators() -> dict:
+    """The deterministic validators (engine/validators.py) still reject every known FP shape and
+    still pass every live lane's real shape. A miss means `real` is either open to an FP class
+    again or closed to a lane that works."""
+    try:
+        sys.path.insert(0, REPO_DIR)
+        from engine import validators
+        res = validators.fixtures()
+    except Exception as e:  # noqa: BLE001
+        return finding("validators.fixtures", "HIGH", "fail", f"validator suite did not run: {e}",
+                       remediation_class="claude-code")
+    if res["misses"]:
+        detail = "; ".join(f"{m['name']} (want {m['want']}, got {m['got']}: {m['why'][:80]})" for m in res["misses"][:6])
+        return finding("validators.fixtures", "HIGH", "fail", f"{len(res['misses'])} fixture miss(es): {detail}",
+                       remediation_class="claude-code", misses=res["misses"])
+    return finding("validators.fixtures", "OK", "ok",
+                   f"{res['must_reject']} must-reject and {res['must_pass']} must-pass fixtures hold.",
+                   remediation_class="none")
+
+
 def _pid_alive(pid: int) -> bool:
     try:
         os.kill(pid, 0)
@@ -856,6 +876,7 @@ def run_checks() -> list:
     checks.extend(chk_sqlite())
     checks.extend(chk_lane_yield())
     checks.extend(chk_funnel_recency())
+    checks.append(chk_validators())
     checks.append(chk_dangling_refs())
     checks.extend(chk_daemon())
     checks.append(chk_queue())
