@@ -109,7 +109,12 @@ def get(url: str, accept: str = "*/*", timeout: int = 40) -> bytes | None:
         with urllib.request.urlopen(urllib.request.Request(url, headers=hdr), timeout=timeout) as r:
             return r.read(20_000_000)
     except (urllib.error.URLError, TimeoutError, OSError) as e:
-        log(f"fetch failed {url[:90]}: {str(e)[:100]}")
+        if "Tunnel connection failed: 403" in str(e):
+            # the site is itself a bounty target the egress policy does not allow right now
+            # (outside focus): the proxy decides, this lane does not go around it
+            log(f"skipped {url[:90]}: refused by the egress policy (in-scope host outside focus)")
+        else:
+            log(f"fetch failed {url[:90]}: {str(e)[:100]}")
         return None
 
 
