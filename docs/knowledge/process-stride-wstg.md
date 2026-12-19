@@ -34,6 +34,11 @@ green light — over-caution on clean in-scope work is the other failure mode
 
 ## Phase 1 — RECON & APP MODEL  (you cannot threat-model what you have not mapped)
 Build the picture STRIDE will reason over. Passive/cheap first, then target traffic.
+- **OSINT and research FIRST** (standard for every program, 2026-12-19): run [[process-osint]] before
+  the app model. Company GitHub and ghleaks, API docs and job posts, client bundles, source maps and
+  mobile apps, CT hostname sets, the raw-API-versus-UI comparison as A and B, and the reading list.
+  Apply its notes discipline from here on: rank every note by "would a stranger's scan find this in an
+  hour?", funnel note to lead to primitive to chain, and make every negative name its query.
 - **Surface**: ES join on `triage_program`, then widen — `recon-uncover`, `recon-permute`, CT/`fresh`,
   `recon-kr` on bare API hosts. Exclude benched (`ignore_expires_at > now`) and non-paying assets.
 - **Endpoints**: `recon-jsintel` (jsluice + source-map reconstruction), `recon-params crawl-host`, kiterunner routes.
