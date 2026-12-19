@@ -93,6 +93,22 @@ Item 5 validators built 2026-12-18 (`engine/validators.py`, Researcher handoff i
 - Known consequence: the nosqli worker's 4xx-to-2xx flip and the bypass lane's baseline-less 200
   can never pass; both lanes need a proper differential before they can produce a `real`.
 
+Advisory-first n-day race built 2026-12-18 (`tools/advisory_watch.py`, Researcher handoff item 3):
+- Every 15 min: GitHub reviewed advisories (critical/high, including those with no CVE yet),
+  11 vendor feeds checked by hand (GitLab, Fortinet, Grafana, Jenkins, Spring, MSRC, Palo Alto,
+  Drupal, WordPress, Django, Rails) and GitHub repos created in the last 3 days with a CVE id in
+  the name (URL only; nothing is cloned or run). No target traffic.
+- GHSA advisories match on the vulnerable PACKAGE (`engine/tech_aliases.PACKAGE_SIGNALS`), so a
+  Laravel app's bug does not land on every Laravel host. Prose matching is whole-word.
+- `cve_research` takes these FIRST (published, or given a public PoC, within 72h; PoC first,
+  then critical, high, unknown; DoS skipped), then the CVE feed as before.
+- Fixed on the way: the feed marked a GHSA advisory with a PoC link as `template_available`, so
+  research skipped exactly those; and a research run that failed settled the CVE forever (a KEV
+  Vite RCE on 8 in-scope hosts was dropped that way on 2 Dec). A failed run now gets one retry.
+- `engine/race_timing.py` logs, per id, the hours from publication and from first sight to the
+  first safe check (`state/nday_race_timing.jsonl`; `advisory_watch.py timing`), for both the
+  researched path and the nuclei-template race.
+
 The always-on scheduler (old phase 5) folds into 6: the scheduler is the orchestrator picking
 targets. First real user of 2 and 3: the live TeamViewer hunt (Burp project `teamviewer`).
 

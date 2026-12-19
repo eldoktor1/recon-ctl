@@ -953,6 +953,10 @@ run_ndayrace() { v21_killed ndayrace && return 0; [[ -f "$NDAYRACE_SCRIPT" ]] &&
 # n-day findings that the verify lane re-fires and judges before Discord.
 CVE_RESEARCH_SCRIPT="${CVE_RESEARCH_SCRIPT:-$SCRIPT_DIR/../tools/cve_research.py}"
 CVE_RESEARCH_INTERVAL="${CVE_RESEARCH_INTERVAL:-3600}"
+# advisory-watch — the race starts at the ADVISORY (GitHub, vendor feeds, fresh PoC repos), not
+# the CVE record that lags it by up to a week. Feeds cve_research; no target traffic.
+ADVISORY_WATCH_INTERVAL="${ADVISORY_WATCH_INTERVAL:-900}"
+run_advisory_watch() { timeout 600 python3 "$SCRIPT_DIR/../tools/advisory_watch.py" run >>"$LOG_DIR/advisory_watch.log" 2>&1 || true; }
 run_cve_research() { [[ -f "$CVE_RESEARCH_SCRIPT" ]] && \
   python3 "$CVE_RESEARCH_SCRIPT" >>"$LOG_FILE" 2>&1 || true; }
 
@@ -1318,6 +1322,7 @@ VALIDATE_FAST_SLEEP="${VALIDATE_FAST_SLEEP:-120}"
   supervise_loop "freshchain"     "FRESHCHAIN_INTERVAL"    run_freshchain     &
   supervise_loop "ndayrace"       "NDAYRACE_INTERVAL"      run_ndayrace       &
   supervise_loop "cve-research"   "CVE_RESEARCH_INTERVAL"  run_cve_research   &
+  supervise_loop "advisory-watch" "ADVISORY_WATCH_INTERVAL" run_advisory_watch &
   supervise_loop "funnel"         "FUNNEL_INTERVAL"        run_funnel         &
   supervise_loop "v4-engine"      "V4_ENGINE_INTERVAL"     run_v4_engine      &
   supervise_loop "actchain"       "ACTCHAIN_INTERVAL"      run_actchain       &

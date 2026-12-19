@@ -10,8 +10,12 @@ that gap, between disclosure and the community template, is where being first pa
 covered it: vuln_feed only matched them to hosts by technology and left a list.
 
 Per run (hourly, MAX_PER_RUN CVEs, KEV first):
-  1. Candidates: vuln/vuln_feed.jsonl rows published within FRESH_DAYS, critical/high or KEV,
-     no template, that vuln/vuln_targets.jsonl matched to at least one in-scope paying host.
+  1. Candidates, ADVISORIES FIRST (tools/advisory_watch.py, 2026-12-18): a GitHub or vendor
+     advisory published, or given a public PoC repo, within ADV_FRESH_H on a product our
+     in-scope paying hosts run, even before it has a CVE record. Then vuln/vuln_feed.jsonl rows
+     published within FRESH_DAYS, critical/high or KEV, no template, that vuln/vuln_targets.jsonl
+     matched to at least one in-scope paying host. When a check fires, engine/race_timing.py logs
+     the hours from publication to that first check.
   2. Research: headless Claude with WebSearch/WebFetch ONLY (no shell, no files) reads the
      advisory, patch and any write-up, and returns a structured detection, or "not detectable
      safely". Its output is data; the harness decides what runs.
@@ -23,7 +27,7 @@ Per run (hourly, MAX_PER_RUN CVEs, KEV first):
      tag, paced to its rules) because the daemon exports the proxy env to this lane.
   5. A match is minted as an n-day finding whose evidence names the generated template; the
      autonomous verifier (engine/verify_findings.py) re-fires it and Claude judges it before
-     anything reaches Discord. A CVE is researched once (ledger), whatever the outcome.
+     anything reaches Discord. A CVE is researched once (ledger), whatever the outcome; a failed run gets one retry.
 
 Generated templates: ~/recon/nuclei-custom/cve-research/<CVE>.yaml
 Ledger:              ~/recon/state/cve_research.jsonl
@@ -46,6 +50,9 @@ BASE = Path(os.environ.get("BASE_DIR", os.path.expanduser("~/recon")))
 REPO = Path(__file__).resolve().parent.parent
 FEED = BASE / "vuln" / "vuln_feed.jsonl"
 TARGETS = BASE / "vuln" / "vuln_targets.jsonl"
+ADVISORIES = BASE / "vuln" / "advisories.jsonl"
+ADV_FRESH_H = int(os.environ.get("CVE_RESEARCH_ADV_FRESH_H", "72"))
+DOS_RX = re.compile(r"denial[ -]of[ -]service|\bdos\b|redos|resource exhaustion|memory exhaustion", re.I)
 OUT_DIR = BASE / "nuclei-custom" / "cve-research"
 LEDGER = BASE / "state" / "cve_research.jsonl"
 SCOPE = REPO / "scripts" / "recon_scope_check.sh"
@@ -142,16 +149,25 @@ def _truthy(v) -> bool:
 
 
 def _researched() -> set[str]:
+    """Ids that are settled. A run that FAILED (timeout, no output) settles nothing: it gets one
+    retry, because a single failed run silently dropped a KEV Vite RCE on 8 of our hosts."""
     out: set[str] = set()
+    fails: dict[str, int] = {}
     try:
         for line in LEDGER.read_text().splitlines():
             try:
-                out.add(json.loads(line)["cve"])
+                row = json.loads(line)
+                ids = [row["cve"], *(row.get("also") or [])]
             except (ValueError, KeyError):
-                pass
+                continue
+            if row.get("outcome") == "research-failed":
+                for i in ids:
+                    fails[i] = fails.get(i, 0) + 1
+            else:
+                out.update(ids)
     except OSError:
         pass
-    return out
+    return out | {i for i, n in fails.items() if n >= 2}
 
 
 def _record(row: dict) -> None:
@@ -160,9 +176,49 @@ def _record(row: dict) -> None:
         f.write(json.dumps({**row, "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}) + "\n")
 
 
+def advisory_candidates(rows_by_host: dict[str, dict], done: set[str], templated: set[str]) -> list[dict]:
+    """Fresh advisories (or fresh public PoCs) on products our hosts run, newest and PoC first."""
+    cut = datetime.now(timezone.utc) - timedelta(hours=ADV_FRESH_H)
+    out = []
+    try:
+        lines = ADVISORIES.read_text().splitlines()
+    except OSError:
+        return out
+    for line in lines:
+        try:
+            a = json.loads(line)
+        except ValueError:
+            continue
+        hosts = [rows_by_host[h] for h in a.get("hosts") or [] if h in rows_by_host]
+        if not hosts:
+            continue
+        pub, poc = _date(a.get("published") or ""), _date(a.get("poc_first_seen") or "")
+        if not ((pub and pub >= cut) or (poc and poc >= cut)):
+            continue
+        sev = (a.get("severity") or "").lower()
+        if sev in ("low", "medium") and not a.get("poc_public"):
+            continue
+        if DOS_RX.search(f"{a.get('title') or ''} {(a.get('summary') or '')[:200]}"):
+            continue  # never tested, rarely paid: not worth a research run
+        cves = [c.upper() for c in a.get("cves") or []]
+        key = cves[0] if len(cves) == 1 else a["id"]
+        if key in done or any(c in done for c in cves) or (len(cves) == 1 and key in templated):
+            continue
+        refs = " ".join([a.get("url") or "", *(a.get("poc_urls") or [])[:3]])
+        out.append({"id": key, "title": a.get("title"), "product": ", ".join(a.get("signals") or []),
+                    "vendor": a.get("source"), "severity": sev or "unknown", "cvss": "", "epss": "",
+                    "kev": False, "summary": f"{(a.get('summary') or '')[:900]} Advisory and public PoC: {refs}",
+                    "_hosts": hosts, "_kev": False, "_cves": cves, "_adv": a.get("id"),
+                    "_rank": (not a.get("poc_public"), {"critical": 0, "high": 1}.get(sev, 2),
+                              -((poc or pub).timestamp() if (poc or pub) else 0))})
+    out.sort(key=lambda v: v["_rank"])
+    return out
+
+
 def candidates() -> list[dict]:
     cutoff = datetime.now(timezone.utc) - timedelta(days=FRESH_DAYS)
     hosts_by_cve: dict[str, list[dict]] = {}
+    rows_by_host: dict[str, dict] = {}
     for line in TARGETS.read_text().splitlines():
         try:
             t = json.loads(line)
@@ -170,17 +226,22 @@ def candidates() -> list[dict]:
             continue
         if not (_truthy(t.get("triage_in_scope")) and _truthy(t.get("triage_pays"))) or _truthy(t.get("triage_out_of_scope")):
             continue
+        if t.get("host"):
+            rows_by_host.setdefault(t["host"], t)
         for v in t.get("matched_vulns") or []:
             vid = (v.get("id") if isinstance(v, dict) else str(v)) or ""
             hosts_by_cve.setdefault(vid.upper(), []).append(t)
     done = _researched()
     out = []
+    templated: set[str] = set()
     for line in FEED.read_text().splitlines():
         try:
             v = json.loads(line)
         except ValueError:
             continue
         cve = (v.get("id") or "").upper()
+        if _truthy(v.get("template_available")):
+            templated.add(cve)
         if not cve.startswith("CVE-") or cve in done or _truthy(v.get("template_available")):
             continue
         pub = _date(v.get("published") or "")
@@ -202,7 +263,9 @@ def candidates() -> list[dict]:
         except (TypeError, ValueError):
             return 0.0
     out.sort(key=lambda v: (not v["_kev"], -num(v.get("cvss")), -num(v.get("epss")), -len(v["_hosts"])))
-    return out
+    adv = advisory_candidates(rows_by_host, done, templated)
+    taken = {v["id"] for v in adv} | {c for v in adv for c in v["_cves"]}
+    return adv + [v for v in out if v["id"].upper() not in taken]
 
 
 def research(v: dict) -> dict | None:
@@ -346,28 +409,29 @@ def main() -> int:
         return 0
     nday = _ndayrace()
     cands = candidates()
-    log(f"{len(cands)} fresh template-less CVE(s) with matching in-scope paying hosts; researching up to {MAX_PER_RUN}")
+    log(f"{len(cands)} fresh template-less candidate(s) ({sum(1 for v in cands if v.get('_adv'))} from advisories) "
+        f"with matching in-scope paying hosts; researching up to {MAX_PER_RUN}")
     totals = {"researched": 0, "templates": 0, "fired": 0, "matches": 0}
     for v in cands[:MAX_PER_RUN]:
         cve = v["id"].upper()
         totals["researched"] += 1
         spec = research(v)
         if not spec:
-            _record({"cve": cve, "outcome": "research-failed"})
+            _record({"cve": cve, "also": v.get("_cves") or [], "outcome": "research-failed"})
             continue
         if not spec.get("detectable"):
-            _record({"cve": cve, "outcome": "not-detectable", "reason": spec.get("reason", "")[:300]})
+            _record({"cve": cve, "also": v.get("_cves") or [], "outcome": "not-detectable", "reason": spec.get("reason", "")[:300]})
             log(f"{cve}: not safely detectable ({spec.get('reason', '')[:100]})")
             continue
         tpl_path = build_template(v, spec)
         if not tpl_path:
-            _record({"cve": cve, "outcome": "template-rejected"})
+            _record({"cve": cve, "also": v.get("_cves") or [], "outcome": "template-rejected"})
             log(f"{cve}: spec did not meet the template rules")
             continue
         tpl = nday.parse_template(str(tpl_path))
         if not tpl or not tpl["safe"]:
             reasons = ", ".join((tpl or {}).get("unsafe_reasons") or ["unparseable"])
-            _record({"cve": cve, "outcome": "refused-unsafe", "reasons": reasons, "template": str(tpl_path)})
+            _record({"cve": cve, "also": v.get("_cves") or [], "outcome": "refused-unsafe", "reasons": reasons, "template": str(tpl_path)})
             log(f"{cve}: REFUSED by the template-safety gate ({reasons})")
             continue
         totals["templates"] += 1
@@ -375,11 +439,17 @@ def main() -> int:
         prog = programs_for(hosts)
         hosts = [h for h in hosts if h in prog][:MAX_HOSTS]
         if not hosts:
-            _record({"cve": cve, "outcome": "no-in-scope-hosts", "template": str(tpl_path)})
+            _record({"cve": cve, "also": v.get("_cves") or [], "outcome": "no-in-scope-hosts", "template": str(tpl_path)})
             continue
         log(f"{cve} [{v.get('severity')}]{' KEV' if v['_kev'] else ''} -> firing researched template at {len(hosts)} host(s)")
         hits = nday.fire(str(tpl_path), hosts)
         totals["fired"] += 1
+        try:
+            sys.path.insert(0, str(REPO))
+            from engine import race_timing
+            race_timing.record(cve, "researched" + ("-advisory" if v.get("_adv") else ""), len(hosts), v.get("_cves"))
+        except Exception as e:  # noqa: BLE001  timing is a measurement, never a reason to stop
+            log(f"{cve}: timing not recorded ({e})")
         fids = []
         for hit in hits:
             host = (hit.get("host") or "").replace("https://", "").replace("http://", "").split("/")[0]
@@ -387,7 +457,7 @@ def main() -> int:
             fids.append(fid)
             log(f"    *** MATCH {cve} on {host} -> finding #{fid} (queued for autonomous verify)")
         totals["matches"] += len(fids)
-        _record({"cve": cve, "outcome": "fired", "template": str(tpl_path), "hosts": len(hosts),
+        _record({"cve": cve, "also": v.get("_cves") or [], "outcome": "fired", "template": str(tpl_path), "hosts": len(hosts),
                  "matches": len(fids), "finding_ids": fids, "proof_type": spec.get("proof_type")})
     log(f"DONE {json.dumps(totals)}")
     print(json.dumps(totals))

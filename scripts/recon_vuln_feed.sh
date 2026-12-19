@@ -113,7 +113,7 @@ fetch_feeds() {
 
 normalize_feed() {
   log "Normalizing vulnerability feed"
-  python3 - "$CVE_DIR" "$RAW_DIR" "$FEED_JSONL" "$SUMMARY_JSON" <<'PYEOF'
+  PYTHONPATH="$SCRIPT_DIR/..${PYTHONPATH:+:$PYTHONPATH}" python3 - "$CVE_DIR" "$RAW_DIR" "$FEED_JSONL" "$SUMMARY_JSON" <<'PYEOF'
 import csv
 import gzip
 import json
@@ -366,7 +366,10 @@ if isinstance(ghsa, list):
             poc_keywords = ("poc", "exploit", "proof-of-concept", "metasploit", "exploit-db", "edb.id")
             has_poc = any(any(kw in (r if isinstance(r, str) else "").lower() for kw in poc_keywords) for r in refs)
             if has_poc:
-                rec["template_available"] = True  # treat known PoC as equivalent signal
+                # A public PoC is when to race, not a reason to skip: template_available (a real
+                # nuclei template exists) used to be set here, which made cve_research skip exactly
+                # these. Kept separate so both the race and the risk tier see it.
+                rec["poc_public"] = True
                 add_source(rec, "github_advisory_poc")
 
 def infer_match_text(rec):
@@ -378,62 +381,7 @@ def infer_match_text(rec):
     parts.append(rec.get("summary") or "")
     return " ".join(parts).lower()
 
-TECH_ALIASES = {
-    "tech:jenkins": ["jenkins"],
-    "tech:teamcity": ["teamcity"],
-    "tech:gitlab": ["gitlab"],
-    "tech:gitea": ["gitea", "gogs"],
-    "tech:confluence": ["confluence", "atlassian confluence"],
-    "tech:jira": ["jira", "atlassian jira"],
-    "tech:grafana": ["grafana"],
-    "tech:kibana": ["kibana"],
-    "tech:prometheus": ["prometheus"],
-    "tech:zabbix": ["zabbix"],
-    "tech:phpmyadmin": ["phpmyadmin", "phpmyadmin"],
-    "tech:adminer": ["adminer"],
-    "tech:es-exposed": ["elasticsearch", "elastic search"],
-    "tech:minio": ["minio"],
-    "tech:docker-registry": ["docker registry"],
-    "tech:k8s-dashboard": ["kubernetes dashboard", "kubernetes"],
-    "tech:argocd": ["argocd", "argo cd"],
-    "tech:rancher": ["rancher"],
-    "tech:portainer": ["portainer"],
-    "tech:struts": ["struts", "apache struts"],
-    "tech:weblogic": ["weblogic", "oracle weblogic"],
-    "tech:websphere": ["websphere", "ibm websphere"],
-    "tech:tomcat-manager": ["tomcat", "apache tomcat"],
-    "tech:coldfusion": ["coldfusion", "cold fusion"],
-    "tech:thinkphp": ["thinkphp"],
-    "tech:citrix": ["citrix", "netscaler", "adc gateway"],
-    "tech:fortinet": ["fortinet", "fortios", "fortigate", "fortiweb", "fortisandbox"],
-    "tech:ivanti-pulse": ["ivanti", "pulse secure", "connect secure"],
-    "tech:vmware": ["vmware", "vcenter", "vsphere", "esxi"],
-    "tech:f5-bigip": ["f5", "big-ip", "bigip"],
-    "tech:paloalto": ["palo alto", "pan-os", "globalprotect"],
-    "tech:wordpress": ["wordpress"],
-    "tech:drupal": ["drupal"],
-    "tech:joomla": ["joomla"],
-    "tech:magento": ["magento", "adobe commerce"],
-    "tech:sitecore": ["sitecore"],
-    "tech:aem": ["adobe experience manager", "aem"],
-    "tech:liferay": ["liferay"],
-    "tech:laravel-debug": ["laravel"],
-    "tech:django-debug": ["django"],
-    "tech:spring-actuator": ["spring boot", "spring framework"],
-    "tech:rails": ["ruby on rails", "rails"],
-    "tech:nextjs": ["next.js", "nextjs"],
-    "tech:manageengine": ["manageengine", "servicedesk plus", "desktop central", "endpoint central"],
-    "tech:solr": ["apache solr", "solr"],
-    "tech:airflow": ["airflow", "apache airflow"],
-    "tech:moveit": ["moveit"],
-    "tech:nexus": ["sonatype nexus", "nexus repository"],
-    "tech:artifactory": ["artifactory", "jfrog"],
-    "tech:glpi": ["glpi"],
-    "tech:exchange-owa": ["exchange server", "outlook web", "owa"],
-    "tech:activemq": ["activemq", "active mq"],
-    "tech:sharepoint": ["sharepoint", "microsoft sharepoint"],
-    "tech:vite": ["vite"],
-}
+from engine.tech_aliases import TECH_ALIASES  # one list, shared with tools/advisory_watch.py
 
 for rec in records.values():
     text = infer_match_text(rec)
@@ -449,7 +397,7 @@ for rec in records.values():
     if rec.get("kev"):
         rec["risk_tier"] = "T0"
         rec["race_reason"] = "CISA KEV; prioritize only when scoped asset evidence is strong"
-    elif rec.get("template_available") and (epss >= 0.05 or cvss >= 9 or fresh):
+    elif (rec.get("template_available") or rec.get("poc_public")) and (epss >= 0.05 or cvss >= 9 or fresh):
         rec["risk_tier"] = "T1"
         rec["race_reason"] = "Fresh/public template or high-confidence public check exists"
     elif fresh or epss >= 0.02 or cvss >= 8:

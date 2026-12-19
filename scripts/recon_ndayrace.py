@@ -430,6 +430,13 @@ def main() -> int:
             continue
         hits = fire(t["path"], [h["host"] for h in hosts])
         fired += 1
+        if t["cve"]:
+            try:
+                sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+                from engine import race_timing
+                race_timing.record(t["cve"], "nuclei-template", len(hosts))
+            except Exception as e:  # noqa: BLE001  timing is a measurement, never a reason to stop
+                log(f"  timing not recorded for {t['cve']}: {e}")
         prog = {h["host"]: h["program"] for h in hosts}
         for hit in hits:
             host = (hit.get("host") or "").replace("https://", "").replace("http://", "").split("/")[0]
