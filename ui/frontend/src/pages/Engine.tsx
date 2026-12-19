@@ -35,9 +35,11 @@ const STATUS: Record<string, string> = {
 };
 const LIVE = new Set(["queued", "running", "stopping"]);
 
+type AlwaysOn = { state: string; today: number; per_day: number; last: { host: string; picked: string; at: string } | null };
+
 export default function Engine() {
   const toast = useToast();
-  const list = useFetch<{ tasks: Task[] }>("/api/engine/tasks");
+  const list = useFetch<{ tasks: Task[]; always_on?: AlwaysOn }>("/api/engine/tasks");
   const [params] = useSearchParams();
   const [sel, setSel] = useState<string | null>(params.get("task"));
   const [form, setForm] = useState({ program: "", target: "", goal: "" });
@@ -71,6 +73,12 @@ export default function Engine() {
           Deep work on one target: Claude plans, runs tools in a sandbox, keeps digging where it is rich and cuts it where it is thin.
           Every request goes through the strict proxy (in-scope only, the program's tag and pace, recorded). A finding needs an oracle on that traffic.
         </p>
+        {list.data?.always_on && (
+          <p className="mt-1 text-xs text-[var(--color-ink-dim)]">
+            Always-on (fresh hosts): {list.data.always_on.state}. Today {list.data.always_on.today} of {list.data.always_on.per_day}
+            {list.data.always_on.last ? `, last ${list.data.always_on.last.host}` : ""}.
+          </p>
+        )}
       </div>
 
       <Panel title="New task">

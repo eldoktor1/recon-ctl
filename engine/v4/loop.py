@@ -2,7 +2,8 @@
 
     python3 -m engine.v4.loop new --program <key> --target <host> [--goal "..."] [--mode always-on]
     python3 -m engine.v4.loop run <task>        # run one task to the end (foreground)
-    python3 -m engine.v4.loop tick              # daemon lane: run the oldest queued task, if any
+    python3 -m engine.v4.loop tick              # daemon lane: run the next queued task (on-demand
+                                                # first); when idle, an always-on pick (picker.py)
 
 WHY: the old lanes ran one short pass per host across 517k hosts and gave up (ai-hunter 35/37
 fp). The hackbot with 77 accepted bugs in 5 months keeps digging where a target is rich and cuts
@@ -565,9 +566,23 @@ def tick() -> None:
             store.update_task(x["id"], status="failed", note="interrupted (the engine restarted mid-task)")
             store.stream(x["id"], "status", status="failed", note="interrupted (the engine restarted mid-task)")
     with store.connect() as c:
-        r = c.execute("SELECT id FROM tasks WHERE status='queued' ORDER BY updated_at LIMIT 1").fetchone()
         busy = c.execute("SELECT COUNT(*) FROM tasks WHERE status IN ('running','stopping')").fetchone()[0]
-    if r and not busy:
+    if busy:
+        return
+    # Idle: an always-on pick from the fresh feed (phase 5; it never queues behind or ahead of
+    # anything, and never twice a tick). On-demand tasks the operator queued go first.
+    from . import picker
+    with store.connect() as c:
+        queued = c.execute("SELECT COUNT(*) FROM tasks WHERE status='queued'").fetchone()[0]
+    if not queued:
+        try:
+            picker.pick()
+        except Exception as e:  # a picker bug must not stop operator tasks
+            print(f"[v4] always-on pick failed: {e}", file=sys.stderr)
+    with store.connect() as c:
+        r = c.execute("SELECT id FROM tasks WHERE status='queued' "
+                      "ORDER BY (mode='always-on'), updated_at LIMIT 1").fetchone()
+    if r:
         run_task(r["id"])
 
 

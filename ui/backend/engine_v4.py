@@ -18,7 +18,21 @@ HOST_RE = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0
 
 
 def tasks() -> dict:
-    return {"tasks": store.list_tasks(100)}
+    return {"tasks": store.list_tasks(100), "always_on": always_on()}
+
+
+def always_on() -> dict:
+    """The always-on picker's state, one line on the Engine page (engine/v4/picker.py)."""
+    from engine.v4 import picker
+    last = [r for r in picker.recent(200) if "picked" in r][-1:]
+    if picker.KILL.exists():
+        state = "off (kill switch state/kill/v4_always_on)"
+    elif not picker.proven():
+        state = "waiting: starts after the first live on-demand task finishes"
+    else:
+        state = "on"
+    return {"state": state, "today": picker.picks_today(), "per_day": picker.PER_DAY,
+            "last": last[0] if last else None}
 
 
 def task(tid: str) -> dict | None:
