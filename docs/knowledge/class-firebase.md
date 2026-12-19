@@ -91,3 +91,16 @@ service-account keys / PEM private keys recovered from the binary. Python, pipx 
   creds/keys in the binary, OpenFirebase for live-service ACL probing once a Firebase project ID
   is identified.
 - Source: https://github.com/Icex0/OpenFirebase
+
+## Automated: key -> project -> sign-up chain (2026-12-18)
+`scripts/recon_firebase.py` now pulls the web API key (and the collection names the app's code
+uses) along with the project id, and calls `GET https://identitytoolkit.googleapis.com/v1/projects?key=<key>`
+with the host as Referer. An API-key caller gets `projectId` and `authorizedDomains` only; whether
+email or anonymous sign-up is enabled is developer-only, so it is learnt by trying:
+- Email: `POST /v1/accounts:signUp?key=` with a 1-character password. `WEAK_PASSWORD` = sign-up
+  open (nothing created); `OPERATION_NOT_ALLOWED` / `ADMIN_ONLY_OPERATION` = closed.
+- Anonymous: `{"returnSecureToken":true}` returns an idToken when enabled; delete it afterwards
+  with `POST /v1/accounts:delete?key=` and `{"idToken":...}`.
+Provenance: only test a project whose `authorizedDomains` include the target's registrable domain.
+The sign-up half is operator-started (`signup-check <host> [--anonymous]`).
+

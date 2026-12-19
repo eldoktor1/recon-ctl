@@ -74,8 +74,32 @@ Item 7 first slice built 2026-12-18 (program module on the engine):
   Always-on never runs there.
 - Workers stay unauthenticated: account steps come back as asks (the A/B swap tab covers authed
   IDOR). A task left `running` by a restart is failed after 15 min so it cannot block the queue.
-- Not yet run end to end on the lab with a workspace (the auto-mode classifier blocked the lab
-  proxy setup); the first Infomaniak task is the live check.
+- Lab end to end with a workspace, 2026-12-18 (manual profile, lab program at 1 req/s, lead f1):
+  4 tests, each WSTG-tagged (INFO-05, CONF-02, ATHZ-02 x2), 14 requests all GET/HEAD, every one
+  attributed `<task>.<intent>` and carrying the program's UA tag; coverage per WSTG row from that
+  traffic; the debug-config secret validated and minted redacted; binding removed at the end.
+  Two fixes from it: a worker's status note ("No blocker. Used 3 of 12...") had parked the task
+  in needs-you (asks are now only real operator walls), and a candidate class cut at 60 chars
+  ("...Sensitive Data Exposu") skipped the data oracle (class kept to 120, access-control words
+  reach the secrets/personal-data oracle, a URL field naming two URLs checks both). The invoice
+  list stayed a lead, correctly: the lab's fake customers use `@example.test`, which
+  `impact.classify_data` treats as sample data. The first Infomaniak task is the live check.
+
+Item 8 Firebase sign-up chain built 2026-12-18 (`scripts/recon_firebase.py`):
+- Unattended half (the existing `firebase` lane): the web API key in the host's pages, its
+  `/__/firebase/init.js` and its bundles, then `GET identitytoolkit /v1/projects?key=` with the
+  host as referrer (read-only, the SDK's own call): the project and the domains it trusts for
+  sign-in. A project that trusts the target's own domain is the target's (provenance; the
+  project namespace is global). Each becomes a lead in `firebase/signup_leads.jsonl` with the
+  collection names the app's code uses.
+- Operator-started half, `recon_firebase.py signup-check <host> [--anonymous]`: email sign-up
+  probed with a password that cannot succeed (enabled answers WEAK_PASSWORD, nothing created);
+  with `--anonymous`, ONE throwaway anonymous identity reads one document per named collection
+  unauthenticated and then with its token, and is deleted at the end. A login-only collection
+  that hands personal data or credentials to that identity mints `firebase-anon-signup-read`
+  (validator: recovered impact). Kept operator-started because it authenticates against the
+  target's project (authenticated testing stays human-in-the-loop).
+- Not yet run against a live project.
 
 Item 5 validators built 2026-12-18 (`engine/validators.py`, Researcher handoff item 2):
 - One deterministic validator per signal class, over the evidence the lane stored, no model and

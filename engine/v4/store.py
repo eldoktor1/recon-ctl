@@ -193,7 +193,7 @@ def add_candidate(tid: str, iid: int | None, cand: dict) -> int | None:
         cur = c.execute(
             "INSERT OR IGNORE INTO candidates(task_id, intent_id, klass, url, method, claim, poc, oracle, fingerprint, created_at) "
             "VALUES (?,?,?,?,?,?,?,?,?,?)",
-            (tid, iid, str(cand.get("class", ""))[:60], str(cand.get("url", ""))[:2000],
+            (tid, iid, str(cand.get("class", ""))[:120], str(cand.get("url", ""))[:2000],
              str(cand.get("method", "GET")).upper()[:10], str(cand.get("claim", ""))[:3000],
              str(cand.get("poc", ""))[:3000], str(cand.get("oracle_hint", ""))[:500], fp, time.time()))
         return int(cur.lastrowid) if cur.rowcount else None

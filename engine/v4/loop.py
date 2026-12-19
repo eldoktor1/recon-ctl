@@ -27,6 +27,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -89,10 +90,11 @@ WORKER_SCHEMA = json.dumps({
                   "properties": {"kind": {"type": "string"}, "key": {"type": "string"}, "value": {"type": "string"}}}},
         "candidates": {"type": "array", "items": {"type": "object", "additionalProperties": False,
                        "required": ["class", "url", "method", "claim", "poc"],
-                       "properties": {"class": {"type": "string"}, "url": {"type": "string"},
+                       "properties": {"class": {"type": "string"},
+                                      "url": {"type": "string", "description": "exactly ONE full URL: the request whose recorded response shows the impact"},
                                       "method": {"type": "string"}, "claim": {"type": "string"},
                                       "poc": {"type": "string"}, "oracle_hint": {"type": "string"}}}},
-        "ask_operator": {"type": "string"}}})
+        "ask_operator": {"type": "string", "description": "empty unless a wall only the operator can clear blocks the test (login, CAPTCHA, an account); never a status note"}}})
 
 
 def log(msg: str) -> None:
@@ -344,6 +346,16 @@ ask_operator.
         os.unlink(cfg)
 
 
+NOT_AN_ASK = re.compile(r"^\W*(no\s+blockers?|none|n/?a|nothing|no\s+(ask|question|action)s?|not\s+needed)\b", re.I)
+
+
+def real_ask(text: str | None) -> bool:
+    """A question only the operator can answer. A worker's status note ("No blocker. Used 3 of 12
+    requests...") parked the lab task in needs-you; it is a fact, not an ask."""
+    t = (text or "").strip()
+    return len(t) >= 12 and not NOT_AN_ASK.match(t)
+
+
 # --------------------------------------------------------------------------------- validators
 def recorded(tid: str, url: str, method: str) -> list[dict]:
     """The proxy's recorded exchanges for this task and URL (today and yesterday)."""
@@ -386,12 +398,23 @@ def intent_traffic(tid: str, iid: int) -> tuple[list[str], int]:
     return hosts, n
 
 
+# Classes whose impact is data a response hands over: secrets or personal data recovered from the
+# recorded body. Access-control words included (the lab's "Broken Authorization / Unauthenticated
+# Sensitive Data Exposu..." class was cut before "exposure" and never reached the oracle).
+DATA_CLASSES = ("secret", "exposure", "disclosure", "leak", "config", "env", "actuator", "sourcemap",
+                "unauth", "sensitive", "pii", "personal", "authoriz", "authz", "access", "idor", "bola")
+URL_RX = re.compile(r"https?://[^\s,;'\"<>]+")
+
+
 def validate(tid: str, cand: dict) -> tuple[str, str, list[dict]]:
     """(verdict, why, flows). 'validated' only when an oracle holds on traffic the PROXY recorded,
-    never on the worker's word. Classes without an oracle here stay leads for the operator."""
+    never on the worker's word. A candidate URL field may name several URLs; each is looked up.
+    Classes without an oracle here stay leads for the operator."""
     sys.path.insert(0, str(REPO))
     from engine import impact
-    flows = recorded(tid, cand["url"], cand["method"])
+    flows = []
+    for u in dict.fromkeys(m.rstrip(".)]") for m in URL_RX.findall(cand["url"] or "")):
+        flows += recorded(tid, u, cand["method"])
     if not flows:
         return "lead", "no recorded exchange for that URL and method", []
     k = (cand["klass"] or "").lower()
@@ -401,7 +424,7 @@ def validate(tid: str, cand: dict) -> tuple[str, str, list[dict]]:
             if any(w in k for w in ("traversal", "lfi", "file-read", "file read")):
                 if b"root:x:0:0:" in body or b"[fonts]" in body.lower() or b"for 16-bit app support" in body.lower():
                     return "validated", "recorded response holds the harmless known file", [f]
-            if any(w in k for w in ("secret", "exposure", "disclosure", "leak", "config", "env", "actuator", "sourcemap")):
+            if any(w in k for w in DATA_CLASSES):
                 sec = impact.scan_secrets(body, source=f["url"])
                 if sec:
                     return "validated", f"recorded response holds {len(sec)} recoverable secret(s): " + \
@@ -500,7 +523,7 @@ def run_task(tid: str) -> str:
                     if store.add_fact(tid, iid, fct.get("kind", "fact"), fct.get("key", ""), fct.get("value", "")):
                         store.stream(tid, "fact", intent=iid, fact_kind=str(fct.get("kind", ""))[:40],
                                      key=str(fct.get("key", ""))[:300], value=str(fct.get("value", ""))[:500])
-                if out.get("ask_operator"):
+                if real_ask(out.get("ask_operator")):
                     store.add_ask(tid, iid, out["ask_operator"])
                     store.stream(tid, "ask", intent=iid, text=out["ask_operator"])
                 for c in out.get("candidates") or []:
