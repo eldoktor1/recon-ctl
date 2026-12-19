@@ -55,6 +55,11 @@ Item 6 first slice built, not yet proven on a live target:
   planner scored richness 2 and ended it. 11 sandbox commands, 81 recorded exchanges. Evidence,
   candidates and the stream now carry redacted secrets only (`impact.redact_text`).
 - Next: first live on-demand task on a committed program, then always-on picks from the fresh feed.
+- Always-on picker built 2026-12-18 (`engine/v4/picker.py`, phase 5): fresh CT hosts (72h) in
+  scope, paying, in focus, on programs that allow automation; no tenants, corp hosts or benched
+  hosts; one per parent domain, one at a time, 3 a day. Gated in code until a live on-demand task
+  has run to an end. Deleting the old lanes (phase 6) waits for the engine to prove itself on a
+  real lead, as decided; the 0-real lanes already run 4x slower.
 
 Item 7 first slice built 2026-12-18 (program module on the engine):
 - Each program workspace has an "Engine" tab: run a task on one of its hosts or on an open
